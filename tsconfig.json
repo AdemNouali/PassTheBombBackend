@@ -1,0 +1,22 @@
+{
+  "files": [
+    "src/main.ts",
+    "src/Healthcheck.ts"
+  ],
+  "compilerOptions": {
+    "target": "es5",
+    "module": "system",
+    "moduleResolution": "node",
+    "types": ["nakama-runtime"],
+    "typeRoots": [
+      "./node_modules"
+    ],
+    "rootDir": "./src",
+    "outFile": "./builds/index.js",
+    "ignoreDeprecations": "6.0",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true
+  }
+}
