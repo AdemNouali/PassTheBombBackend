@@ -1,4 +1,7 @@
 logger:
   level: "DEBUG"
 runtime:
-  js_entrypoint: "builds/index.js"
+  js_entrypoint: "build/index.js"
+session:
+  token_expiry_sec: 7200
+  refresh_token_expiry_sec: 7200

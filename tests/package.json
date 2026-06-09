@@ -1,0 +1,13 @@
+{
+  "name": "passthebomb-tests",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Live integration + authority tests for the Nakama backend (not part of the runtime bundle).",
+  "scripts": {
+    "test:1.1": "node feature_1_1.mjs"
+  },
+  "dependencies": {
+    "@heroiclabs/nakama-js": "^2.7.1"
+  }
+}

@@ -1,7 +1,9 @@
 {
   "files": [
-    "src/main.ts",
-    "src/Healthcheck.ts"
+    "src/Types.ts",
+    "src/Match.ts",
+    "src/Healthcheck.ts",
+    "src/main.ts"
   ],
   "compilerOptions": {
     "target": "es5",

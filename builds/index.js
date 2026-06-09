@@ -1,196 +1,224 @@
 "use strict";
+// Shared match-state interfaces and gameplay constants for the
+// bomb_realtime_match handler. Authoritative server types only — these are the
+// single source of truth for state shape (mirrored client-side in Phase 3).
+// Gameplay constants — no magic numbers (CODING_STANDARDS).
+var BOARD_SIZE = 40;
+var MAX_PLAYERS = 4;
+var MAX_HAND_CARDS = 2;
+// Ticks (at 1/sec) a match may sit with zero players before it is reaped. Guards
+// against a match created via rpcCreateMatch that is never joined.
+var EMPTY_MATCH_GRACE_TICKS = 30;
+// Inbound opcodes (client → server).
+var OP_ROLL_DICE = 10;
+var OP_USE_CARD = 11;
+var OP_END_TURN = 12;
+// Outbound opcodes (server → client).
+var OP_MATCH_STATE = 1;
+var OP_BOMB_EXPLODED = 2;
+var OP_TURN_CHANGED = 3;
+var OP_DICE_RESULT = 4;
+var OP_CARD_USED = 5;
+// Authoritative match logic for "bomb_realtime_match".
+//
+// Feature 1.1 — Match Initialization: lifecycle handlers, join/leave, and the
+// full-state broadcast (opcode 1). No turn order, dice, or bomb logic yet —
+// those arrive in later Phase 1 features. All inbound client data is handled in
+// matchLoop (Nakama 3.22.0 has no matchReceive handler).
+// --- State helpers -----------------------------------------------------------
+function createInitialState() {
+    return {
+        players: [],
+        bomb: {
+            currentHolderUserId: null,
+            counterValue: 0,
+            isActive: false,
+        },
+        currentTurnUserId: null,
+        turnOrderUserIds: [],
+        phase: "lobby",
+        winnerId: null,
+        isDraw: false,
+        lastUpdated: Date.now(),
+    };
+}
+// Nakama's JS runtime stores match state as a live JS object (internally a
+// map), NOT a serialized string — returning a string panics the runtime on the
+// next handler call. These helpers are therefore typed pass-throughs that only
+// bridge between our MatchState type and the opaque nkruntime.MatchState. (The
+// JSON serialization happens only on the broadcast wire payload, not here.)
+function decodeState(state) {
+    return state;
+}
+function encodeState(state) {
+    return state;
+}
+function findPlayer(state, userId) {
+    for (var i = 0; i < state.players.length; i++) {
+        if (state.players[i].userId === userId) {
+            return state.players[i];
+        }
+    }
+    return null;
+}
+function hasConnectedPlayer(state) {
+    for (var i = 0; i < state.players.length; i++) {
+        if (state.players[i].connected) {
+            return true;
+        }
+    }
+    return false;
+}
+function broadcastMatchState(dispatcher, state) {
+    dispatcher.broadcastMessage(OP_MATCH_STATE, JSON.stringify({ type: "matchState", state: state }));
+}
+// --- Lifecycle handlers ------------------------------------------------------
+var matchInit = function (ctx, logger, nk, params) {
+    logger.info("bomb_realtime_match: matchInit");
+    return {
+        state: encodeState(createInitialState()),
+        tickRate: 1,
+        label: "",
+    };
+};
+var matchJoinAttempt = function (ctx, logger, nk, dispatcher, tick, state, presence, metadata) {
+    var matchState = decodeState(state);
+    var existing = findPlayer(matchState, presence.userId);
+    // A returning userId that holds a retained (disconnected) slot may reconnect.
+    if (existing) {
+        if (existing.connected) {
+            return { state: encodeState(matchState), accept: false, rejectMessage: "Already in match" };
+        }
+        return { state: encodeState(matchState), accept: true };
+    }
+    // New players may only join an open lobby that has a free seat.
+    if (matchState.phase !== "lobby") {
+        return { state: encodeState(matchState), accept: false, rejectMessage: "Match already started" };
+    }
+    if (matchState.players.length >= MAX_PLAYERS) {
+        return { state: encodeState(matchState), accept: false, rejectMessage: "Match is full" };
+    }
+    return { state: encodeState(matchState), accept: true };
+};
+var matchJoin = function (ctx, logger, nk, dispatcher, tick, state, presences) {
+    var matchState = decodeState(state);
+    for (var i = 0; i < presences.length; i++) {
+        var presence = presences[i];
+        var existing = findPlayer(matchState, presence.userId);
+        if (existing) {
+            // Reconnecting player — reactivate their retained slot with the new session.
+            existing.sessionId = presence.sessionId;
+            existing.connected = true;
+            logger.info("bomb_realtime_match: player reconnected " + presence.userId);
+            continue;
+        }
+        // Hard capacity guard. matchJoinAttempt rejects the common (sequential) case,
+        // but a burst of joins within a single tick can all pass that check before any
+        // is added here. Enforce MAX_PLAYERS authoritatively and kick the overflow.
+        if (matchState.players.length >= MAX_PLAYERS) {
+            logger.warn("bomb_realtime_match: kicking over-capacity join " + presence.userId);
+            dispatcher.matchKick([presence]);
+            continue;
+        }
+        var player = {
+            userId: presence.userId,
+            sessionId: presence.sessionId,
+            username: presence.username,
+            characterName: null,
+            currentTile: 0,
+            isAlive: true,
+            hasBomb: false,
+            isFrozen: false,
+            handCards: [],
+            connected: true,
+        };
+        matchState.players.push(player);
+        logger.info("bomb_realtime_match: player joined " + presence.userId);
+    }
+    matchState.lastUpdated = Date.now();
+    broadcastMatchState(dispatcher, matchState);
+    return { state: encodeState(matchState) };
+};
+var matchLeave = function (ctx, logger, nk, dispatcher, tick, state, presences) {
+    var matchState = decodeState(state);
+    for (var i = 0; i < presences.length; i++) {
+        var presence = presences[i];
+        var player = findPlayer(matchState, presence.userId);
+        if (player) {
+            // Retain the slot for reconnect; only mark it disconnected.
+            player.connected = false;
+            logger.info("bomb_realtime_match: player disconnected " + presence.userId);
+        }
+    }
+    matchState.lastUpdated = Date.now();
+    broadcastMatchState(dispatcher, matchState);
+    return { state: encodeState(matchState) };
+};
+var matchLoop = function (ctx, logger, nk, dispatcher, tick, state, messages) {
+    var matchState = decodeState(state);
+    for (var i = 0; i < messages.length; i++) {
+        var message = messages[i];
+        // All inbound client data arrives here (no matchReceive in Nakama 3.22.0).
+        // Feature 1.1 implements no gameplay opcodes yet: rollDice (10) lands in 1.3,
+        // useCard (11) in Phase 2, endTurn (12) is reserved. Log and ignore.
+        logger.warn("bomb_realtime_match: unhandled opCode " + message.opCode + " from " + message.sender.userId);
+    }
+    // Reap a match that was created but never joined (e.g. the host crashed
+    // between rpcCreateMatch and joining) once the empty grace period elapses.
+    if (matchState.players.length === 0) {
+        if (tick >= EMPTY_MATCH_GRACE_TICKS) {
+            logger.info("bomb_realtime_match: empty match grace elapsed, terminating");
+            return null;
+        }
+        return { state: encodeState(matchState) };
+    }
+    // Terminate once every retained slot has disconnected.
+    if (!hasConnectedPlayer(matchState)) {
+        logger.info("bomb_realtime_match: all players disconnected, terminating match");
+        return null;
+    }
+    return { state: encodeState(matchState) };
+};
+var matchSignal = function (ctx, logger, nk, dispatcher, tick, state, data) {
+    // No server-side signals are defined in Feature 1.1.
+    return { state: state };
+};
+var matchTerminate = function (ctx, logger, nk, dispatcher, tick, state, graceSeconds) {
+    var matchState = decodeState(state);
+    logger.info("bomb_realtime_match: terminating with " + matchState.players.length + " player(s), grace " + graceSeconds + "s");
+    return { state: state };
+};
+// --- RPC ---------------------------------------------------------------------
+// Creates a new authoritative bomb_realtime_match and returns its id. A client
+// cannot instantiate an authoritative match directly, so the lobby host calls
+// this RPC and shares the returned matchId for the other players to join.
+var rpcCreateMatch = function (ctx, logger, nk, payload) {
+    var matchId;
+    try {
+        matchId = nk.matchCreate("bomb_realtime_match", {});
+    }
+    catch (error) {
+        logger.error("bomb_realtime_match: matchCreate failed: " + String(error));
+        throw new Error("Failed to create match");
+    }
+    logger.info("bomb_realtime_match: created match " + matchId);
+    return JSON.stringify({ matchId: matchId });
+};
 function rpcHealthcheck(ctx, logger, nk, payload) {
     logger.info("Healthcheck RPC called with payload: " + payload);
     return JSON.stringify({ success: true });
 }
-System.register("Match", [], function (exports_1, context_1) {
-    "use strict";
-    var DEFAULT_BOMB_TIMER_MS;
-    var __moduleName = context_1 && context_1.id;
-    function createInitialState() {
-        return {
-            players: [],
-            bombHolderUserId: null,
-            timerMs: DEFAULT_BOMB_TIMER_MS,
-            roundActive: false,
-            lastUpdated: Date.now(),
-        };
-    }
-    function decodeState(state) {
-        if (!state || state.length === 0) {
-            return createInitialState();
-        }
-        try {
-            return JSON.parse(state);
-        }
-        catch (error) {
-            return createInitialState();
-        }
-    }
-    function encodeState(state) {
-        return JSON.stringify(state);
-    }
-    function broadcastMatchState(logger, dispatcher, state) {
-        try {
-            dispatcher.broadcastMessage(1, JSON.stringify({ type: "matchState", state: state }));
-        }
-        catch (error) {
-            logger.error("Failed to broadcast state: " + String(error));
-        }
-    }
-    function findPlayerIndex(state, userId, sessionId) {
-        return state.players.findIndex(function (player) { return player.userId === userId && player.sessionId === sessionId; });
-    }
-    function findPlayerById(state, userId) {
-        var _a;
-        return (_a = state.players.find(function (player) { return player.userId === userId; })) !== null && _a !== void 0 ? _a : null;
-    }
-    function startRoundIfNeeded(logger, dispatcher, state) {
-        if (!state.roundActive && state.players.length >= 2) {
-            var randomPlayer = state.players[Math.floor(Math.random() * state.players.length)];
-            state.bombHolderUserId = randomPlayer.userId;
-            state.timerMs = DEFAULT_BOMB_TIMER_MS;
-            state.roundActive = true;
-            state.lastUpdated = Date.now();
-            broadcastMatchState(logger, dispatcher, state);
-        }
-        return state;
-    }
-    function explodeBomb(logger, dispatcher, state) {
-        var _a;
-        state.roundActive = false;
-        var loser = findPlayerById(state, (_a = state.bombHolderUserId) !== null && _a !== void 0 ? _a : "");
-        var message = {
-            type: "bombExploded",
-            loser: loser ? { userId: loser.userId, username: loser.username } : null,
-        };
-        try {
-            dispatcher.broadcastMessage(2, JSON.stringify(message));
-        }
-        catch (error) {
-            logger.error("Failed to broadcast bomb explode: " + String(error));
-        }
-        return state;
-    }
-    function applyPassBomb(logger, dispatcher, state, senderId, targetUserId) {
-        var sender = findPlayerById(state, senderId);
-        var target = findPlayerById(state, targetUserId);
-        if (!state.roundActive) {
-            return state;
-        }
-        if (!sender || state.bombHolderUserId !== senderId) {
-            return state;
-        }
-        if (!target || target.userId === senderId) {
-            return state;
-        }
-        state.bombHolderUserId = target.userId;
-        state.timerMs = DEFAULT_BOMB_TIMER_MS;
-        state.lastUpdated = Date.now();
-        broadcastMatchState(logger, dispatcher, state);
-        return state;
-    }
-    function matchInit(ctx, logger, nk, params) {
-        var state = createInitialState();
-        return { state: encodeState(state), tickRate: 1 };
-    }
-    exports_1("matchInit", matchInit);
-    function matchJoinAttempt(ctx, logger, nk, dispatcher, tick, presence, metadata, state) {
-        var matchState = decodeState(state);
-        if (findPlayerById(matchState, presence.userId)) {
-            return { state: state, accept: false, rejectMessage: "Player is already in the match." };
-        }
-        return { state: state, accept: true };
-    }
-    exports_1("matchJoinAttempt", matchJoinAttempt);
-    function matchJoin(ctx, logger, nk, dispatcher, tick, presence, metadata, state) {
-        var _a;
-        var matchState = decodeState(state);
-        matchState.players.push({
-            userId: presence.userId,
-            sessionId: presence.sessionId,
-            username: (_a = presence.username) !== null && _a !== void 0 ? _a : null,
-            connected: true,
-        });
-        startRoundIfNeeded(logger, dispatcher, matchState);
-        return { state: encodeState(matchState) };
-    }
-    exports_1("matchJoin", matchJoin);
-    function matchLeave(ctx, logger, nk, dispatcher, tick, presence, state) {
-        var matchState = decodeState(state);
-        var index = findPlayerIndex(matchState, presence.userId, presence.sessionId);
-        if (index >= 0) {
-            matchState.players[index].connected = false;
-        }
-        return { state: encodeState(matchState) };
-    }
-    exports_1("matchLeave", matchLeave);
-    function matchLoop(ctx, logger, nk, dispatcher, tick, state) {
-        var matchState = decodeState(state);
-        if (!matchState.roundActive) {
-            return { state: encodeState(matchState) };
-        }
-        matchState.timerMs -= tick * 1000;
-        if (matchState.timerMs <= 0) {
-            explodeBomb(logger, dispatcher, matchState);
-        }
-        matchState.lastUpdated = Date.now();
-        return { state: encodeState(matchState) };
-    }
-    exports_1("matchLoop", matchLoop);
-    function matchReceive(ctx, logger, nk, dispatcher, tick, data, presence, state) {
-        var matchState = decodeState(state);
-        try {
-            var payload = JSON.parse(data);
-            if (payload.type === "passBomb" && typeof payload.targetUserId === "string") {
-                applyPassBomb(logger, dispatcher, matchState, presence.userId, payload.targetUserId);
-            }
-        }
-        catch (error) {
-            logger.error("Invalid match receive payload: " + String(error));
-        }
-        return { state: encodeState(matchState) };
-    }
-    exports_1("matchReceive", matchReceive);
-    function matchTerminate(ctx, logger, nk, dispatcher, tick, state, graceSeconds) {
-        var matchState = decodeState(state);
-        logger.info("Match terminated. Player count: " + matchState.players.length);
-    }
-    exports_1("matchTerminate", matchTerminate);
-    return {
-        setters: [],
-        execute: function () {
-            DEFAULT_BOMB_TIMER_MS = 10000;
-        }
-    };
-});
-System.register("main", ["./Healthcheck", "Match"], function (exports_2, context_2) {
-    "use strict";
-    var Healthcheck_1, Match_1;
-    var __moduleName = context_2 && context_2.id;
-    function InitModule(ctx, logger, nk, initializer) {
-        initializer.registerRpc("rpcHealthcheck", Healthcheck_1.rpcHealthcheck);
-        initializer.registerMatch("bomb_realtime_match", {
-            init: Match_1.matchInit,
-            joinAttempt: Match_1.matchJoinAttempt,
-            join: Match_1.matchJoin,
-            leave: Match_1.matchLeave,
-            loop: Match_1.matchLoop,
-            receive: Match_1.matchReceive,
-            terminate: Match_1.matchTerminate,
-        });
-        logger.info("Initializing module");
-    }
-    return {
-        setters: [
-            function (Healthcheck_1_1) {
-                Healthcheck_1 = Healthcheck_1_1;
-            },
-            function (Match_1_1) {
-                Match_1 = Match_1_1;
-            }
-        ],
-        execute: function () {
-        }
-    };
-});
+function InitModule(ctx, logger, nk, initializer) {
+    initializer.registerRpc("rpcHealthcheck", rpcHealthcheck);
+    initializer.registerRpc("rpcCreateMatch", rpcCreateMatch);
+    initializer.registerMatch("bomb_realtime_match", {
+        matchInit: matchInit,
+        matchJoinAttempt: matchJoinAttempt,
+        matchJoin: matchJoin,
+        matchLeave: matchLeave,
+        matchLoop: matchLoop,
+        matchTerminate: matchTerminate,
+        matchSignal: matchSignal,
+    });
+    logger.info("Pass The Bomb module initialized");
+}

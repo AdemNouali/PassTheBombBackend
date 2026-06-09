@@ -5,5 +5,17 @@ function InitModule(
   initializer: nkruntime.Initializer,
 ) {
     initializer.registerRpc("rpcHealthcheck", rpcHealthcheck);
-  logger.info("Initializing module hahahahhahahah");
+    initializer.registerRpc("rpcCreateMatch", rpcCreateMatch);
+
+    initializer.registerMatch("bomb_realtime_match", {
+        matchInit,
+        matchJoinAttempt,
+        matchJoin,
+        matchLeave,
+        matchLoop,
+        matchTerminate,
+        matchSignal,
+    });
+
+    logger.info("Pass The Bomb module initialized");
 }
