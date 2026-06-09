@@ -106,10 +106,4 @@ We're at the very start of **Stage 1**, building the rock-solid foundation first
 
 ---
 
-## 🛠️ For the technical team
 
-Full engineering details live in the **`/Docs`** folder (architecture, server design, testing strategy, coding standards, roadmap). The server is built on **Nakama (TypeScript)** with a **PostgreSQL** database, runs locally via **Docker**, and the automated test suite is in **`/tests`**.
-
----
-
-*This document is updated as we complete each feature, so it always reflects the latest progress.* 🚀
