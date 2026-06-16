@@ -15,6 +15,7 @@ interface PlayerState {
   isFrozen: boolean;
   handCards: CardType[]; // max MAX_HAND_CARDS items
   connected: boolean;
+  ready: boolean; // lobby readiness; all-ready (+ >= MIN_PLAYERS_TO_START) starts the match
 }
 
 interface BombState {
@@ -38,14 +39,26 @@ interface MatchState {
 const BOARD_SIZE = 40;
 const MAX_PLAYERS = 4;
 const MAX_HAND_CARDS = 2;
-// Ticks (at 1/sec) a match may sit with zero players before it is reaped. Guards
-// against a match created via rpcCreateMatch that is never joined.
-const EMPTY_MATCH_GRACE_TICKS = 30;
+// Minimum players that must be present and ready before a match auto-starts.
+const MIN_PLAYERS_TO_START = 2;
+// Spawn spacing: seat i starts at tile i * SPAWN_STRIDE (0/10/20/30 on a 40-tile board).
+const SPAWN_STRIDE = BOARD_SIZE / MAX_PLAYERS;
+
+// Match-loop frequency (ticks per second). Only affects how quickly the server
+// reacts to inbound messages — all gameplay is turn/step-based, never time-based,
+// so this value never changes game outcomes.
+const TICK_RATE = 5;
+// Wall-clock grace before an empty (created-but-never-joined) match is reaped.
+// Expressed in seconds × TICK_RATE so the real duration stays fixed (30s) regardless
+// of the tick rate. Guards against a match created via rpcCreateMatch that is never joined.
+const EMPTY_MATCH_GRACE_SECONDS = 30;
+const EMPTY_MATCH_GRACE_TICKS = EMPTY_MATCH_GRACE_SECONDS * TICK_RATE;
 
 // Inbound opcodes (client → server).
 const OP_ROLL_DICE = 10;
 const OP_USE_CARD = 11;
 const OP_END_TURN = 12;
+const OP_READY = 13;
 
 // Outbound opcodes (server → client).
 const OP_MATCH_STATE = 1;

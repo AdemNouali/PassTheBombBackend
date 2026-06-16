@@ -12,8 +12,8 @@ Pass The Bomb is a **mobile multiplayer party game** (Android & iOS) for **2 to 
 The idea, in one breath:
 
 - Players move around a **board of 40 tiles arranged in a circle**.
-- One player is holding a **bomb** with a hidden countdown.
-- Every time someone moves, the countdown ticks down — and the bomb can get **passed** from player to player as they move past each other.
+- One player is holding a **bomb** with a **countdown** — and everyone can **see the number of steps remaining** on screen.
+- Every time someone moves, the countdown ticks down (by the number of steps moved) — and the bomb can get **passed** from player to player as they move past each other.
 - When the countdown hits **zero**, whoever is holding the bomb is **eliminated**. 💥
 - **The last player standing wins.**
 
@@ -53,7 +53,7 @@ This is the foundation: players can **connect and gather in the same game** befo
 - 🟢 **Creating a game room** and letting **2, 3, or 4 players join** it.
 - 👀 **Everyone sees the same live list** of who's in the room, kept up to date the instant someone joins or leaves.
 - 🚪 **The room is capped at 4 players** — a 5th person is politely turned away ("Match is full").
-- 🔁 **Reconnection is handled** — if a player's internet drops, their spot is **held for them** and they can **rejoin and pick up where they left off** (instead of being kicked out for good).
+- 🔁 **Connection drops are handled gracefully** — a player losing their internet **never crashes the game** for everyone else, and their spot can be **saved so they can rejoin** (the exact rule for the waiting room vs. a live game is spelled out in Feature 1.2 below).
 - 🚫 **No accidental duplicates** — a player can't join the same room twice.
 - 🧩 **Every game room is completely separate** — players and data from one room **never leak** into another, even when many rooms run at the same time.
 - 🧹 **Tidy-up built in** — abandoned/empty rooms clean themselves up automatically so nothing piles up.
@@ -63,28 +63,46 @@ This is the foundation: players can **connect and gather in the same game** befo
 
 ---
 
+### Feature 1.2 — Starting the Match & Turn Order ✅ (Done — in final review)
+
+Once everyone is gathered in the room, this feature handles the **moment the game begins**:
+
+- 🙋 **"Ready up" to begin** — each player taps a **Ready** button when they're set. The match **starts on its own the instant everyone in the room is ready** (as long as there are at least 2 players). There's no "host" who has to press start, and **nobody can start early or force anyone else** to be ready.
+- 🎲 **Fair, random turn order** — when the match starts, the server **shuffles the playing order at random**, so who goes first is pure luck and is different every game.
+- 📍 **Even starting positions** — players are placed at **evenly spaced spots** around the circular board, so nobody starts bunched up together.
+- 📣 **Everyone is told together** — the moment the game starts, **all players are notified at the same time** that it has begun and **whose turn it is**.
+- ⛔ **No sneaking into a game in progress** — once a match has started, **latecomers are turned away**; you can only join while the room is still waiting.
+- 🔁 **Drop & rejoin during a game** — if a player loses their connection **mid-game**, their **spot and progress are saved**, and they can **reconnect to the exact same game and keep playing**. (Before the game starts, leaving the waiting room simply frees the spot for someone else.)
+- 🧯 **Clean shut-down if everyone leaves** — if every player disconnects from a game in progress, the server **closes that game neatly** instead of leaving an empty game hanging around.
+
+> In plain words: **the game now moves from "waiting room" to "let's play"** — fairly, automatically, and with everyone told whose move it is.
+>
+> *Heads-up:* this step sets up the **turn order and starting spots**. The **dice, moving around the board, and the bomb itself** are the very next features.
+
+---
+
 ## 🔍 How we make sure it actually works
 
-We don't just hope it works — we **prove it**:
+We don't just hope it works — we **prove it**, with two kinds of automated testing that re-run every time anything changes:
 
-- ✅ We wrote **38 automated tests** that spin up the real server and act like real players (joining, leaving, reconnecting, flooding it with simultaneous joins, running several games at once…).
-- ✅ **All 38 pass.**
-- ✅ During the review we **found and fixed 3 real bugs** before they could ever reach players (including one where a game could briefly accept more than 4 players, and one small "leftover room" issue).
-- ✅ The server ran through everything with **zero crashes and zero errors**.
+- 🧪 **Rules checks** — around **200 quick checks** that run the game's rules through every situation we could think of: normal play, awkward timing, people leaving at the worst possible moment, two games running at the same time, and deliberately "bad" or cheating messages.
+- 🌐 **Real-server play-throughs** — around **50 tests** that **start the actual game server and act like real players** on real connections: joining, readying up, starting a match, losing connection and rejoining mid-game, and trying to do things they shouldn't.
+- ✅ **Everything passes** — about **250 checks in total**, with **zero crashes and zero errors**.
+- 🔧 **We actively hunt for problems** — during review we **found and fixed several real issues before any player could ever hit them**, such as a moment where a game could briefly accept more than 4 players, leftover empty rooms, and making sure a single bad message can **never** crash a game in progress.
 
-These tests stay in the project, so every future change can be **re-checked automatically** — nothing we've already built can quietly break.
+These tests stay in the project, so every future change is **automatically re-checked** — nothing we've already built can quietly break.
 
 ---
 
 ## 🗺️ The bigger plan (roadmap)
 
-Where Feature 1.1 fits in the overall journey:
+Where we are in the overall journey:
 
 | Stage | What it delivers | Status |
 |---|---|---|
 | **1.1 — Join a game room** | Players connect and gather together | ✅ **Done** |
-| 1.2 — Turn order | Game starts; server decides whose turn it is | 🔜 Next |
-| 1.3 — Dice & movement | Rolling dice and moving around the board | ⬜ Planned |
+| **1.2 — Start & turn order** | Ready up, the match begins, fair random turn order & starting spots | ✅ **Done** (in review) |
+| 1.3 — Dice & movement | Rolling dice and moving around the board | 🔜 Next |
 | 1.4–1.6 — The bomb | Assigning the bomb, the countdown, the explosion | ⬜ Planned |
 | 1.7–1.9 — Passing, turns & winning | Bomb passing, turn flow, declaring a winner | ⬜ Planned |
 | **Phase 2 — Power cards** | Freeze, push, pull, add-time, dodge | ⬜ Planned |
@@ -92,13 +110,13 @@ Where Feature 1.1 fits in the overall journey:
 | **Phase 4 — Polish** | Art, sound, effects, performance | ⬜ Planned |
 | **Phase 5 — Online & robustness** | Matchmaking, private rooms, reliability | ⬜ Planned |
 
-We're at the very start of **Stage 1**, building the rock-solid foundation first. The "fun stuff" (bomb, explosions, cards, visuals) sits on top of this groundwork.
+We're early in **Stage 1**, building the rock-solid foundation first — the **waiting room** and now **starting a match with a fair turn order** are done. The "fun stuff" (dice, the bomb, explosions, cards, visuals) sits on top of this groundwork.
 
 ---
 
 ## 📚 A few words, explained
 
-- **Server** — a always-on computer in the cloud that runs the game's rules for everyone.
+- **Server** — an always-on computer in the cloud that runs the game's rules for everyone.
 - **Match / Game room** — one game session that 2–4 players share.
 - **Backend** — the behind-the-scenes part (this repo). The opposite of the "frontend," which is the app players see.
 - **Server-authoritative** — a fancy way of saying *"the server is the boss and the single source of truth,"* which is what makes the game fair and cheat-resistant.
