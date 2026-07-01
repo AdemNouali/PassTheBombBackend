@@ -10,6 +10,9 @@ var MAX_HAND_CARDS = 2;
 var MIN_PLAYERS_TO_START = 2;
 // Spawn spacing: seat i starts at tile i * SPAWN_STRIDE (0/10/20/30 on a 40-tile board).
 var SPAWN_STRIDE = BOARD_SIZE / MAX_PLAYERS;
+// Standard six-sided die: server RNG yields an integer in [DICE_MIN_VALUE, DICE_MAX_VALUE].
+var DICE_MIN_VALUE = 1;
+var DICE_MAX_VALUE = 6;
 // Match-loop frequency (ticks per second). Only affects how quickly the server
 // reacts to inbound messages — all gameplay is turn/step-based, never time-based,
 // so this value never changes game outcomes.
@@ -160,6 +163,80 @@ function handleReady(state, senderId, logger, dispatcher) {
         broadcastMatchState(dispatcher, state);
     }
 }
+// --- Dice roll & movement (Feature 1.3) --------------------------------------
+// Pure: destination tile after moving `roll` steps clockwise from `fromTile`, wrapping
+// at BOARD_SIZE. Inputs are bounded (tile 0..39, roll 1..6) so the sum is always positive.
+function computeDestination(fromTile, roll) {
+    return (fromTile + roll) % BOARD_SIZE;
+}
+// Pure: the userId whose turn comes after `currentUserId` in `turnOrder` (index + 1,
+// wrapping to the front). Returns null if the current user is not in the order — the
+// caller then leaves the turn untouched rather than corrupting it. Feature 1.3 rotation
+// is deliberately unfiltered: nothing eliminates, freezes, or must be skipped yet — that
+// alive/frozen/connected-aware logic arrives in Feature 1.8.
+function nextTurnUserId(turnOrder, currentUserId) {
+    var idx = turnOrder.indexOf(currentUserId);
+    if (idx < 0) {
+        return null;
+    }
+    return turnOrder[(idx + 1) % turnOrder.length];
+}
+// Server-authoritative die. Impure (RNG) but SDK-free, so unit tests assert its range
+// over many samples. Client-sent dice values are never trusted — only this result is used.
+function rollDie() {
+    return Math.floor(Math.random() * (DICE_MAX_VALUE - DICE_MIN_VALUE + 1)) + DICE_MIN_VALUE;
+}
+// Outbound opcode 4. Carries only the roller and the value; the resulting tile is delivered
+// by the matchState (opcode 1) broadcast that follows.
+function broadcastDiceResult(dispatcher, playerId, value) {
+    dispatcher.broadcastMessage(OP_DICE_RESULT, JSON.stringify({ type: "diceResult", playerId: playerId, value: value }));
+}
+// Inbound opcode 10. The current-turn player rolls a server die (1–6) and moves that many
+// tiles clockwise (wrapping). No bomb, counter, transfer, or elimination logic — the bomb
+// stays inert until Features 1.4–1.7. Any client payload is ignored; the server trusts only
+// its own RNG and the sender identity. All rejections return with no mutation and no
+// broadcast, so the last authoritative matchState is unchanged.
+//
+// Ordering is crash-safe on purpose: every STATE mutation (move + turn advance) is committed
+// BEFORE any broadcast, so a dispatcher error mid-handler still leaves a fully-progressed,
+// consistent state — the roller can never move or take a turn twice on a retried tick.
+// Broadcasts then follow the documented order: diceResult (4) -> matchState (1) ->
+// turnChanged (3) -> matchState (1). Turn advancement is minimal (next id in
+// turnOrderUserIds); skipping disconnected/dead/frozen players is deferred to Feature 1.8.
+function handleRollDice(state, senderId, logger, dispatcher) {
+    if (state.phase !== "playing") {
+        return; // AR2 — rolls are only valid mid-match
+    }
+    if (senderId !== state.currentTurnUserId) {
+        return; // AR1 — not this player's turn (also rejects a repeat roll after auto-advance)
+    }
+    var player = findPlayer(state, senderId);
+    if (!player || !player.isAlive) {
+        return; // AR3 — eliminated players cannot roll (defence-in-depth; nothing eliminates in 1.3)
+    }
+    // --- Commit all state changes first: move, then advance the turn. ---
+    var value = rollDie();
+    player.currentTile = computeDestination(player.currentTile, value);
+    var nextTurn = nextTurnUserId(state.turnOrderUserIds, senderId);
+    if (nextTurn !== null) {
+        state.currentTurnUserId = nextTurn;
+    }
+    else {
+        // The current roller is somehow absent from turnOrderUserIds — impossible in a
+        // normally-started match. Guard so a corrupt order leaves the turn unchanged rather
+        // than nulling it (which would strand the match).
+        logger.warn("bomb_realtime_match: roller " + senderId + " not in turn order; turn left unchanged");
+    }
+    state.lastUpdated = Date.now();
+    logger.info("bomb_realtime_match: player " + senderId + " rolled " + value + " -> tile " + player.currentTile);
+    // --- Broadcasts (best-effort; the state above is already committed & consistent). ---
+    broadcastDiceResult(dispatcher, senderId, value);
+    broadcastMatchState(dispatcher, state);
+    if (nextTurn !== null) {
+        broadcastTurnChanged(dispatcher, nextTurn);
+        broadcastMatchState(dispatcher, state);
+    }
+}
 // --- Lifecycle handlers ------------------------------------------------------
 var matchInit = function (ctx, logger, nk, params) {
     logger.info("bomb_realtime_match: matchInit");
@@ -283,8 +360,12 @@ var matchLoop = function (ctx, logger, nk, dispatcher, tick, state, messages) {
                     // Feature 1.2 — lobby readiness; all-ready (+ quorum) auto-starts the match.
                     handleReady(matchState, message.sender.userId, logger, dispatcher);
                     break;
+                case OP_ROLL_DICE:
+                    // Feature 1.3 — current-turn player rolls & moves; the turn then auto-advances.
+                    handleRollDice(matchState, message.sender.userId, logger, dispatcher);
+                    break;
                 default:
-                    // rollDice (10) lands in 1.3, useCard (11) in Phase 2, endTurn (12) reserved.
+                    // useCard (11) lands in Phase 2, endTurn (12) reserved/unused.
                     logger.warn("bomb_realtime_match: unhandled opCode " + message.opCode + " from " + message.sender.userId);
             }
         }

@@ -43,6 +43,9 @@ const MAX_HAND_CARDS = 2;
 const MIN_PLAYERS_TO_START = 2;
 // Spawn spacing: seat i starts at tile i * SPAWN_STRIDE (0/10/20/30 on a 40-tile board).
 const SPAWN_STRIDE = BOARD_SIZE / MAX_PLAYERS;
+// Standard six-sided die: server RNG yields an integer in [DICE_MIN_VALUE, DICE_MAX_VALUE].
+const DICE_MIN_VALUE = 1;
+const DICE_MAX_VALUE = 6;
 
 // Match-loop frequency (ticks per second). Only affects how quickly the server
 // reacts to inbound messages — all gameplay is turn/step-based, never time-based,

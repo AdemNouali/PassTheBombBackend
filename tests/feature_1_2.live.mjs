@@ -60,7 +60,12 @@ async function main() {
   {
     const { matchId, clients } = await joinAll(["g1-A", "g1-B", "g1-C", "g1-D"]);
     readyAll(clients, matchId);
-    const s = await waitForState(clients[3], (st) => st.phase === "playing");
+    // Wait for EVERY client to observe the started state. The server sends turnChanged (3)
+    // before matchState (1) on each socket, so once a client has the playing state its
+    // turnChanged has already arrived — making the turnChanged check below race-free.
+    const states = [];
+    for (const c of clients) states.push(await waitForState(c, (st) => st.phase === "playing"));
+    const s = states[3];
     A.check("phase playing", s.phase === "playing");
     const tiles = clients.map((c) => playerOf(s, c.userId).currentTile);
     A.check("spawn tiles 0/10/20/30 by join order", JSON.stringify(tiles) === JSON.stringify([0, 10, 20, 30]));

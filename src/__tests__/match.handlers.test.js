@@ -357,8 +357,11 @@ group("J. Reconnect allowed while match is in progress");
   eq("u1 reconnected", playerById(after, "u1").connected, true);
 }
 
-// --- K. matchLoop ignores all inbound opcodes in 1.1 (authority) -------------
-group("K. matchLoop: unhandled opcodes cause NO state change (authority)");
+// --- K. matchLoop ignores still-unhandled opcodes (authority) ----------------
+// As of 1.3, opcode 10 (rollDice) is a handled route (see EE–KK). The remaining
+// inbound opcodes are still unhandled: 11 (useCard, Phase 2), 12 (endTurn, reserved),
+// and any garbage opcode. Each must warn and cause no state change / no broadcast.
+group("K. matchLoop: still-unhandled opcodes cause NO state change (authority)");
 {
   let s = init().state;
   s = join(s, [presence("u1")]);
@@ -367,7 +370,6 @@ group("K. matchLoop: unhandled opcodes cause NO state change (authority)");
   const disp = makeDispatcher();
   const logger = makeLogger();
   const msgs = [
-    message(10, presence("u1"), { type: "rollDice" }),
     message(11, presence("u1"), { type: "useCard", cardType: "freeze", targetId: "u2" }),
     message(12, presence("u1"), { type: "endTurn" }),
     message(99, presence("u2"), { type: "garbage" }),
@@ -376,7 +378,7 @@ group("K. matchLoop: unhandled opcodes cause NO state change (authority)");
   check("loop returns object (match alive)", r !== null);
   eq("state identical after unhandled opcodes", snap(r.state), before);
   eq("no broadcasts for unhandled opcodes", disp.broadcasts.length, 0);
-  eq("each unhandled message logged at warn", logger.logs.filter((l) => l.level === "warn").length, 4);
+  eq("each unhandled message logged at warn", logger.logs.filter((l) => l.level === "warn").length, 3);
 }
 
 // --- L. matchLoop termination (phase-aware) ----------------------------------
@@ -762,6 +764,305 @@ group("Z2. Reconnect in PLAYING preserves the ready flag");
   eq("u1 reconnected", playerById(s, "u1").connected, true);
   eq("u1 ready still true after reconnect", playerById(s, "u1").ready, true);
   eq("u1 sessionId updated", playerById(s, "u1").sessionId, "u1-new");
+}
+
+// =============================================================================
+// Feature 1.3 — dice roll & movement
+// =============================================================================
+
+// Build a started (phase "playing") match with the given seat ids, all readied.
+function startedMatch(ids) {
+  let s = init().state;
+  ids.forEach((u) => { s = join(s, [presence(u)]); });
+  ids.forEach((u) => { s = applyReady(s, u); });
+  return s;
+}
+function rollMsg(userId, payload) {
+  return message(context.OP_ROLL_DICE, presence(userId), payload || { type: "rollDice" });
+}
+function applyRoll(state, userId, disp, logger, payload) {
+  const r = loop(state, [rollMsg(userId, payload)], 1, disp, logger);
+  return r ? r.state : state;
+}
+function diceResultPayload(disp) {
+  const b = disp.broadcasts.find((x) => x.opcode === 4);
+  return b ? JSON.parse(b.data) : null;
+}
+function otherPlayer(state, userId) {
+  return state.turnOrderUserIds.find((u) => u !== userId);
+}
+
+// --- AA. Pure movement helper ------------------------------------------------
+group("AA. computeDestination wraps clockwise at BOARD_SIZE");
+{
+  eq("0 + 5 -> 5", context.computeDestination(0, 5), 5);
+  eq("38 + 4 -> 2 (wrap)", context.computeDestination(38, 4), 2);
+  eq("39 + 1 -> 0 (wrap to start)", context.computeDestination(39, 1), 0);
+  eq("35 + 6 -> 1 (wrap)", context.computeDestination(35, 6), 1);
+  eq("34 + 6 -> 0 (lands exactly on 0)", context.computeDestination(34, 6), 0);
+  eq("0 + 6 -> 6", context.computeDestination(0, 6), 6);
+  eq("BOARD_SIZE compiled to 40", context.BOARD_SIZE, 40);
+}
+
+// --- BB. Pure turn rotation --------------------------------------------------
+group("BB. nextTurnUserId rotates, wraps, and returns null when absent");
+{
+  eq("[a,b,c] a -> b", context.nextTurnUserId(["a", "b", "c"], "a"), "b");
+  eq("[a,b,c] b -> c", context.nextTurnUserId(["a", "b", "c"], "b"), "c");
+  eq("[a,b,c] c -> a (wrap)", context.nextTurnUserId(["a", "b", "c"], "c"), "a");
+  eq("[a,b] a -> b", context.nextTurnUserId(["a", "b"], "a"), "b");
+  eq("[a,b] b -> a (wrap)", context.nextTurnUserId(["a", "b"], "b"), "a");
+  eq("absent user -> null", context.nextTurnUserId(["a", "b"], "zzz"), null);
+}
+
+// --- CC. rollDie range (statistical) ----------------------------------------
+group("CC. rollDie: integer in [1,6], all six faces observed");
+{
+  const seen = {};
+  let allInRange = true, allInt = true;
+  const N = 3000;
+  for (let i = 0; i < N; i++) {
+    const v = context.rollDie();
+    if (v < 1 || v > 6) allInRange = false;
+    if (v !== Math.floor(v)) allInt = false;
+    seen[v] = (seen[v] || 0) + 1;
+  }
+  check("all rolls within [1,6] over " + N + " samples", allInRange);
+  check("all rolls are integers", allInt);
+  check("all six faces observed", [1, 2, 3, 4, 5, 6].every((f) => seen[f] > 0), JSON.stringify(seen));
+}
+
+// --- DD. rollDice happy path -------------------------------------------------
+group("DD. rollDice: moves roller, advances turn, broadcasts 4 -> 1 -> 3 -> 1");
+{
+  let s = startedMatch(["u1", "u2"]);
+  const roller = s.currentTurnUserId;
+  const other = otherPlayer(s, roller);
+  const rollerStart = playerById(s, roller).currentTile;
+  const otherStart = playerById(s, other).currentTile;
+  const disp = makeDispatcher();
+  s = applyRoll(s, roller, disp);
+
+  const dr = diceResultPayload(disp);
+  check("diceResult (opcode 4) present", dr !== null);
+  eq("diceResult type", dr && dr.type, "diceResult");
+  eq("diceResult playerId is the roller", dr && dr.playerId, roller);
+  check("dice value in [1,6]", dr && dr.value >= 1 && dr.value <= 6, "got " + (dr && dr.value));
+  eq("broadcast sequence is 4,1,3,1", broadcastOpcodes(disp), [4, 1, 3, 1]);
+  eq("roller moved by the rolled value",
+    playerById(s, roller).currentTile, context.computeDestination(rollerStart, dr.value));
+  eq("the other player did NOT move", playerById(s, other).currentTile, otherStart);
+  eq("turn advanced to the other player", s.currentTurnUserId, other);
+  eq("turnChanged payload matches new current", (turnChangedPayload(disp) || {}).currentPlayerId, other);
+  eq("bomb still inert (deferred to 1.4+)", s.bomb, { currentHolderUserId: null, counterValue: 0, isActive: false });
+  const wire = lastBroadcastState(disp);
+  eq("final matchState shows roller's new tile", playerById(wire, roller).currentTile, playerById(s, roller).currentTile);
+  eq("final matchState shows the advanced turn", wire.currentTurnUserId, other);
+}
+
+// --- EE. Authority: not your turn -------------------------------------------
+group("EE. Authority: a non-turn player's rollDice is rejected (no change, no broadcast)");
+{
+  let s = startedMatch(["u1", "u2"]);
+  const roller = s.currentTurnUserId;
+  const other = otherPlayer(s, roller);
+  const before = snap(s);
+  const disp = makeDispatcher();
+  const r = loop(s, [rollMsg(other)], 1, disp);
+  check("loop stays alive", r !== null);
+  eq("state identical after non-turn roll", snap(r.state), before);
+  eq("no broadcasts on rejection", disp.broadcasts.length, 0);
+}
+
+// --- FF. Authority: wrong phase ---------------------------------------------
+group("FF. Authority: rollDice ignored outside the playing phase");
+{
+  let s = init().state;
+  s = join(s, [presence("u1")]);
+  s = join(s, [presence("u2")]); // still lobby
+  const beforeLobby = snap(s);
+  const disp = makeDispatcher();
+  const r = loop(s, [rollMsg("u1")], 1, disp);
+  eq("lobby: state unchanged", snap(r.state), beforeLobby);
+  eq("lobby: no broadcasts", disp.broadcasts.length, 0);
+
+  let s2 = startedMatch(["u1", "u2"]);
+  s2.phase = "ended";
+  const before2 = snap(s2);
+  const disp2 = makeDispatcher();
+  const r2 = loop(s2, [rollMsg(s2.currentTurnUserId)], 1, disp2);
+  eq("ended: state unchanged", snap(r2.state), before2);
+  eq("ended: no broadcasts", disp2.broadcasts.length, 0);
+}
+
+// --- GG. Authority: eliminated sender ---------------------------------------
+group("GG. Authority: an eliminated current player cannot roll");
+{
+  let s = startedMatch(["u1", "u2"]);
+  const roller = s.currentTurnUserId;
+  playerById(s, roller).isAlive = false; // force-eliminate (nothing does this in 1.3)
+  const before = snap(s);
+  const disp = makeDispatcher();
+  const r = loop(s, [rollMsg(roller)], 1, disp);
+  eq("dead roller: state unchanged", snap(r.state), before);
+  eq("dead roller: no broadcasts", disp.broadcasts.length, 0);
+}
+
+// --- HH. Authority: client-supplied dice value ignored -----------------------
+group("HH. Authority: a client-sent dice value is ignored (server RNG only)");
+{
+  let s = startedMatch(["u1", "u2"]);
+  const roller = s.currentTurnUserId;
+  const start = playerById(s, roller).currentTile;
+  const disp = makeDispatcher();
+  // Malicious payload attempts to force a huge / negative / crafted move.
+  s = applyRoll(s, roller, disp, undefined, { type: "rollDice", value: 999, roll: -5, steps: 40 });
+  const dr = diceResultPayload(disp);
+  check("server value still in [1,6]", dr && dr.value >= 1 && dr.value <= 6, "got " + (dr && dr.value));
+  eq("moved by the server value, not the client's 999",
+    playerById(s, roller).currentTile, context.computeDestination(start, dr.value));
+}
+
+// --- II. Double roll in a single turn ---------------------------------------
+group("II. Double roll: the second roll is rejected because the turn already advanced");
+{
+  // Two rolls from the same player in ONE matchLoop batch.
+  let s = startedMatch(["u1", "u2"]);
+  const roller = s.currentTurnUserId;
+  const other = otherPlayer(s, roller);
+  const start = playerById(s, roller).currentTile;
+  const disp = makeDispatcher();
+  s = loop(s, [rollMsg(roller), rollMsg(roller)], 1, disp).state;
+  eq("exactly one diceResult despite two roll messages",
+    disp.broadcasts.filter((b) => b.opcode === 4).length, 1);
+  const dr = diceResultPayload(disp);
+  eq("roller moved exactly once", playerById(s, roller).currentTile, context.computeDestination(start, dr.value));
+  eq("turn advanced exactly once (now the other player)", s.currentTurnUserId, other);
+
+  // Same guarantee across separate ticks.
+  let s2 = startedMatch(["a", "b"]);
+  const roller2 = s2.currentTurnUserId;
+  s2 = applyRoll(s2, roller2, makeDispatcher()); // first roll -> advances the turn
+  const afterFirst = snap(s2);
+  const disp3 = makeDispatcher();
+  s2 = applyRoll(s2, roller2, disp3); // same player rolls again next tick -> not their turn
+  eq("second-tick reroll: no diceResult", disp3.broadcasts.filter((b) => b.opcode === 4).length, 0);
+  eq("second-tick reroll: state unchanged from after first roll", snap(s2), afterFirst);
+}
+
+// --- JJ. Full-round rotation (3 players) ------------------------------------
+group("JJ. Turn rotation cycles through turnOrder and wraps (3 players)");
+{
+  let s = startedMatch(["u1", "u2", "u3"]);
+  const order = s.turnOrderUserIds.slice();
+  eq("starts on order[0]", s.currentTurnUserId, order[0]);
+  s = applyRoll(s, order[0], makeDispatcher());
+  eq("order[0] rolls -> order[1]", s.currentTurnUserId, order[1]);
+  s = applyRoll(s, order[1], makeDispatcher());
+  eq("order[1] rolls -> order[2]", s.currentTurnUserId, order[2]);
+  s = applyRoll(s, order[2], makeDispatcher());
+  eq("order[2] rolls -> wraps to order[0]", s.currentTurnUserId, order[0]);
+  check("all players still alive & connected", s.players.every((p) => p.isAlive && p.connected));
+  eq("counter still 0 across the round (bomb inert)", s.bomb.counterValue, 0);
+}
+
+// --- KK. Handler-level wrapping past tile 39 ---------------------------------
+group("KK. rollDice movement wraps past tile 39 through the handler");
+{
+  let s = startedMatch(["u1", "u2"]);
+  const roller = s.currentTurnUserId;
+  playerById(s, roller).currentTile = 39; // any 1..6 roll wraps past 0
+  const disp = makeDispatcher();
+  s = applyRoll(s, roller, disp);
+  const dr = diceResultPayload(disp);
+  eq("wrapped tile == value - 1", playerById(s, roller).currentTile, dr.value - 1);
+  check("wrapped below the starting tile 39", playerById(s, roller).currentTile < 39);
+}
+
+// --- LL. Robustness: broadcast failure still leaves a fully-advanced state ----
+group("LL. Robustness: a broadcast failure still commits the move AND the turn advance");
+{
+  let s = startedMatch(["u1", "u2"]);
+  const roller = s.currentTurnUserId;
+  const other = otherPlayer(s, roller);
+  const start = playerById(s, roller).currentTile;
+  // A dispatcher that throws on the very first broadcast (the diceResult).
+  const throwingDisp = {
+    broadcasts: [], kicked: [],
+    broadcastMessage: () => { throw new Error("broadcast boom"); },
+    broadcastMessageDeferred: () => {},
+    matchKick: () => {},
+    matchLabelUpdate: () => {},
+  };
+  let threw = false, r = null;
+  try { r = HANDLERS.matchLoop(CTX, makeLogger(), NK, throwingDisp, 1, s, [rollMsg(roller)]); }
+  catch (e) { threw = true; }
+  check("matchLoop swallows the broadcast error (no throw)", !threw && r !== null);
+  const st = r.state;
+  check("roller still moved despite the broadcast failure", playerById(st, roller).currentTile !== start);
+  eq("turn still advanced despite the broadcast failure", st.currentTurnUserId, other);
+
+  // The crux: the roller can NOT move again on the next tick (no double move).
+  const rollerTile = playerById(st, roller).currentTile;
+  const disp2 = makeDispatcher();
+  const st2 = loop(st, [rollMsg(roller)], 2, disp2).state;
+  eq("roller cannot move again after the failed-broadcast turn", playerById(st2, roller).currentTile, rollerTile);
+  eq("no diceResult on the rejected re-roll", disp2.broadcasts.filter((b) => b.opcode === 4).length, 0);
+}
+
+// --- MM. Authority: a non-participant (ghost) roll is ignored -----------------
+group("MM. Authority: a non-participant (ghost) rollDice is ignored");
+{
+  let s = startedMatch(["u1", "u2"]);
+  const before = snap(s);
+  const disp = makeDispatcher();
+  const r = loop(s, [rollMsg("ghost-xyz")], 1, disp);
+  eq("ghost roll: state unchanged", snap(r.state), before);
+  eq("ghost roll: no broadcasts", disp.broadcasts.length, 0);
+}
+
+// --- NN. Robustness: a roller missing from turnOrder still moves; turn guarded -
+group("NN. Robustness: roller absent from a corrupt turnOrder still moves; turn left unchanged");
+{
+  let s = startedMatch(["u1", "u2"]);
+  const roller = s.currentTurnUserId;
+  const start = playerById(s, roller).currentTile;
+  s.turnOrderUserIds = []; // corrupt/empty order (cannot happen in a normal start)
+  const disp = makeDispatcher();
+  const logger = makeLogger();
+  s = loop(s, [rollMsg(roller)], 1, disp, logger).state;
+  eq("roller still moved", playerById(s, roller).currentTile, context.computeDestination(start, diceResultPayload(disp).value));
+  eq("turn left unchanged (still the roller)", s.currentTurnUserId, roller);
+  eq("broadcasts are 4,1 only (no turnChanged)", broadcastOpcodes(disp), [4, 1]);
+  check("a warning was logged for the corrupt order", logger.logs.some((l) => l.level === "warn"));
+}
+
+// --- OO. Same-tick ordering: each roll validates against the LIVE turn --------
+group("OO. Same-tick ordering: sequential rolls each validate against the live turn");
+{
+  // [A(current), B] in one batch -> both execute; turn wraps back to A (2 players).
+  let s = startedMatch(["u1", "u2"]);
+  const a = s.currentTurnUserId;
+  const b = otherPlayer(s, a);
+  const aStart = playerById(s, a).currentTile;
+  const bStart = playerById(s, b).currentTile;
+  const disp = makeDispatcher();
+  s = loop(s, [rollMsg(a), rollMsg(b)], 1, disp).state;
+  eq("two diceResults (both rolls executed in order)", disp.broadcasts.filter((x) => x.opcode === 4).length, 2);
+  check("A moved", playerById(s, a).currentTile !== aStart);
+  check("B moved", playerById(s, b).currentTile !== bStart);
+  eq("turn wrapped back to A", s.currentTurnUserId, a);
+
+  // [B, A(current)] in one batch -> B rejected (not its turn yet), then A executes.
+  let s2 = startedMatch(["p", "q"]);
+  const cur = s2.currentTurnUserId;
+  const nonCur = otherPlayer(s2, cur);
+  const nonCurStart = playerById(s2, nonCur).currentTile;
+  const disp2 = makeDispatcher();
+  s2 = loop(s2, [rollMsg(nonCur), rollMsg(cur)], 1, disp2).state;
+  eq("only one diceResult (the out-of-turn roll was ignored)", disp2.broadcasts.filter((x) => x.opcode === 4).length, 1);
+  eq("the out-of-turn player did not move", playerById(s2, nonCur).currentTile, nonCurStart);
+  eq("turn advanced to the (previously non-current) player", s2.currentTurnUserId, nonCur);
 }
 
 // =============================================================================

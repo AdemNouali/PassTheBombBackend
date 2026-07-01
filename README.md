@@ -63,7 +63,7 @@ This is the foundation: players can **connect and gather in the same game** befo
 
 ---
 
-### Feature 1.2 — Starting the Match & Turn Order ✅ (Done — in final review)
+### Feature 1.2 — Starting the Match & Turn Order ✅ (Done & approved)
 
 Once everyone is gathered in the room, this feature handles the **moment the game begins**:
 
@@ -81,14 +81,30 @@ Once everyone is gathered in the room, this feature handles the **moment the gam
 
 ---
 
+### Feature 1.3 — Rolling the Dice & Moving ✅ (Done — in final review)
+
+Now the game actually **moves**. On your turn, this feature handles **rolling the dice and walking your character around the board**:
+
+- 🎲 **The server rolls the dice, not your phone** — you tap to roll, but the **result (a fair 1–6) is decided by the server**. Nobody can tamper with their phone to force a lucky six.
+- 🚶 **You move exactly what you rolled** — your character walks that many tiles around the circular board, and **loops neatly from the end back to the start** (going past the last tile wraps around to the beginning), just like a real board game.
+- 🔄 **Turns pass automatically** — the instant your move finishes, it becomes the **next player's turn**, and **everyone is told immediately** whose turn it is. There's no "end turn" button to remember.
+- 🛡️ **One roll, on your turn only** — you can roll **only when it's your turn**, and only **once**. Rolling out of turn, rolling twice, or sending a made-up dice number are all **quietly ignored by the referee**.
+- 💪 **Built so it can't break** — even if the network hiccups at the worst possible moment, the game **can never let you move twice or get stuck half-way through a move** — it always lands in a single, clean state that every player agrees on.
+
+> In plain words: **players can now take turns rolling and moving around the board**, with the server as the fair referee for every roll.
+>
+> *Two honest notes:* (1) the **bomb isn't in the game yet** — this feature is purely about rolling and moving; the bomb, its countdown, and explosions are the next features. (2) For now, if it becomes someone's turn while they're disconnected, the game **politely waits for them to reconnect** — smarter automatic turn-skipping is a planned later step.
+
+---
+
 ## 🔍 How we make sure it actually works
 
 We don't just hope it works — we **prove it**, with two kinds of automated testing that re-run every time anything changes:
 
-- 🧪 **Rules checks** — around **200 quick checks** that run the game's rules through every situation we could think of: normal play, awkward timing, people leaving at the worst possible moment, two games running at the same time, and deliberately "bad" or cheating messages.
-- 🌐 **Real-server play-throughs** — around **50 tests** that **start the actual game server and act like real players** on real connections: joining, readying up, starting a match, losing connection and rejoining mid-game, and trying to do things they shouldn't.
-- ✅ **Everything passes** — about **250 checks in total**, with **zero crashes and zero errors**.
-- 🔧 **We actively hunt for problems** — during review we **found and fixed several real issues before any player could ever hit them**, such as a moment where a game could briefly accept more than 4 players, leftover empty rooms, and making sure a single bad message can **never** crash a game in progress.
+- 🧪 **Rules checks** — around **270 quick checks** that run the game's rules through every situation we could think of: normal play, awkward timing, people leaving at the worst possible moment, two games running at the same time, dice rolls and movement, and deliberately "bad" or cheating messages.
+- 🌐 **Real-server play-throughs** — around **70 tests** that **start the actual game server and act like real players** on real connections: joining, readying up, starting a match, rolling and moving, losing connection and rejoining mid-game, and trying to do things they shouldn't.
+- ✅ **Everything passes** — about **340 checks in total**, with **zero crashes and zero errors**.
+- 🔧 **We actively hunt for problems** — during review we **found and fixed several real issues before any player could ever hit them**: a moment where a game could briefly accept more than 4 players, leftover empty rooms, making sure a single bad message can **never** crash a game in progress, and — newest — guaranteeing a dice roll **can't be triggered twice or leave the game half-finished** even if the network stumbles mid-move.
 
 These tests stay in the project, so every future change is **automatically re-checked** — nothing we've already built can quietly break.
 
@@ -101,16 +117,16 @@ Where we are in the overall journey:
 | Stage | What it delivers | Status |
 |---|---|---|
 | **1.1 — Join a game room** | Players connect and gather together | ✅ **Done** |
-| **1.2 — Start & turn order** | Ready up, the match begins, fair random turn order & starting spots | ✅ **Done** (in review) |
-| 1.3 — Dice & movement | Rolling dice and moving around the board | 🔜 Next |
-| 1.4–1.6 — The bomb | Assigning the bomb, the countdown, the explosion | ⬜ Planned |
+| **1.2 — Start & turn order** | Ready up, the match begins, fair random turn order & starting spots | ✅ **Done** |
+| **1.3 — Dice & movement** | Rolling dice, moving around the board, turns passing automatically | ✅ **Done** (in review) |
+| 1.4–1.6 — The bomb | Assigning the bomb, the countdown, the explosion | 🔜 Next |
 | 1.7–1.9 — Passing, turns & winning | Bomb passing, turn flow, declaring a winner | ⬜ Planned |
 | **Phase 2 — Power cards** | Freeze, push, pull, add-time, dodge | ⬜ Planned |
 | **Phase 3 — The playable app** | The actual game players see and touch (Unity) | ⬜ Planned |
 | **Phase 4 — Polish** | Art, sound, effects, performance | ⬜ Planned |
 | **Phase 5 — Online & robustness** | Matchmaking, private rooms, reliability | ⬜ Planned |
 
-We're early in **Stage 1**, building the rock-solid foundation first — the **waiting room** and now **starting a match with a fair turn order** are done. The "fun stuff" (dice, the bomb, explosions, cards, visuals) sits on top of this groundwork.
+We're moving through **Stage 1**, building the rock-solid foundation first — the **waiting room**, **starting a match with a fair turn order**, and now **rolling dice and moving around the board** are done. The rest of the "fun stuff" (the bomb, explosions, cards, visuals) sits on top of this groundwork.
 
 ---
 
