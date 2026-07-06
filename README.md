@@ -81,7 +81,7 @@ Once everyone is gathered in the room, this feature handles the **moment the gam
 
 ---
 
-### Feature 1.3 — Rolling the Dice & Moving ✅ (Done — in final review)
+### Feature 1.3 — Rolling the Dice & Moving ✅ (Done & approved)
 
 Now the game actually **moves**. On your turn, this feature handles **rolling the dice and walking your character around the board**:
 
@@ -97,13 +97,29 @@ Now the game actually **moves**. On your turn, this feature handles **rolling th
 
 ---
 
+### Feature 1.4 — Getting the Bomb into Play ✅ (Done & approved)
+
+Now the star of the game shows up: **the bomb**. This feature decides **who starts holding it**.
+
+- 🎲 **The bomb goes to the first player to roll a 6** — as players take their turns rolling, the **very first person to roll a six** is handed the bomb. It's pure luck of the draw, and the **server (the referee) decides it** — no phone can fake a six to grab or dodge the bomb.
+- ⏱️ **A countdown appears with it** — the moment the bomb is handed out, the server gives it a **random countdown between 60 and 120 "steps."** (The countdown only actually *ticks down* as people move around — that's the very next feature.)
+- 🔒 **Only one bomb, handed out once** — once the bomb is in play it **stays with that first holder**; rolling another six later does **not** create a second bomb or reshuffle it. (Passing the bomb between players as they move past each other is a later feature.)
+- 👀 **Everyone sees it at the same instant** — the moment the bomb is assigned, **all players see who's holding it and the same countdown number**.
+- 🛡️ **Still cheat-proof** — an out-of-turn or otherwise-invalid roll can **never** sneak the bomb to someone.
+
+> In plain words: **the bomb now enters the game** — handed to the first player unlucky (or lucky?) enough to roll a six, with a random countdown everyone can see.
+>
+> *Honest note:* the bomb is now **armed but harmless** — nothing makes it tick down or explode yet. The **countdown decreasing**, **passing the bomb**, and the **explosion** are the next few features.
+
+---
+
 ## 🔍 How we make sure it actually works
 
 We don't just hope it works — we **prove it**, with two kinds of automated testing that re-run every time anything changes:
 
-- 🧪 **Rules checks** — around **270 quick checks** that run the game's rules through every situation we could think of: normal play, awkward timing, people leaving at the worst possible moment, two games running at the same time, dice rolls and movement, and deliberately "bad" or cheating messages.
-- 🌐 **Real-server play-throughs** — around **70 tests** that **start the actual game server and act like real players** on real connections: joining, readying up, starting a match, rolling and moving, losing connection and rejoining mid-game, and trying to do things they shouldn't.
-- ✅ **Everything passes** — about **340 checks in total**, with **zero crashes and zero errors**.
+- 🧪 **Rules checks** — around **300 quick checks** that run the game's rules through every situation we could think of: normal play, awkward timing, people leaving at the worst possible moment, two games running at the same time, dice rolls and movement, handing out the bomb, and deliberately "bad" or cheating messages.
+- 🌐 **Real-server play-throughs** — around **100 tests** that **start the actual game server and act like real players** on real connections: joining, readying up, starting a match, rolling and moving, getting the bomb on a rolled six, losing connection and rejoining mid-game, and trying to do things they shouldn't.
+- ✅ **Everything passes** — about **400 checks in total**, with **zero crashes and zero errors**.
 - 🔧 **We actively hunt for problems** — during review we **found and fixed several real issues before any player could ever hit them**: a moment where a game could briefly accept more than 4 players, leftover empty rooms, making sure a single bad message can **never** crash a game in progress, and — newest — guaranteeing a dice roll **can't be triggered twice or leave the game half-finished** even if the network stumbles mid-move.
 
 These tests stay in the project, so every future change is **automatically re-checked** — nothing we've already built can quietly break.
@@ -118,15 +134,16 @@ Where we are in the overall journey:
 |---|---|---|
 | **1.1 — Join a game room** | Players connect and gather together | ✅ **Done** |
 | **1.2 — Start & turn order** | Ready up, the match begins, fair random turn order & starting spots | ✅ **Done** |
-| **1.3 — Dice & movement** | Rolling dice, moving around the board, turns passing automatically | ✅ **Done** (in review) |
-| 1.4–1.6 — The bomb | Assigning the bomb, the countdown, the explosion | 🔜 Next |
+| **1.3 — Dice & movement** | Rolling dice, moving around the board, turns passing automatically | ✅ **Done** |
+| **1.4 — Getting the bomb into play** | Handing the bomb to the first player to roll a six, with a random countdown | ✅ **Done** |
+| 1.5–1.6 — The countdown & explosion | The countdown ticking down as people move, and the bomb going off | 🔜 Next |
 | 1.7–1.9 — Passing, turns & winning | Bomb passing, turn flow, declaring a winner | ⬜ Planned |
 | **Phase 2 — Power cards** | Freeze, push, pull, add-time, dodge | ⬜ Planned |
 | **Phase 3 — The playable app** | The actual game players see and touch (Unity) | ⬜ Planned |
 | **Phase 4 — Polish** | Art, sound, effects, performance | ⬜ Planned |
 | **Phase 5 — Online & robustness** | Matchmaking, private rooms, reliability | ⬜ Planned |
 
-We're moving through **Stage 1**, building the rock-solid foundation first — the **waiting room**, **starting a match with a fair turn order**, and now **rolling dice and moving around the board** are done. The rest of the "fun stuff" (the bomb, explosions, cards, visuals) sits on top of this groundwork.
+We're moving through **Stage 1**, building the rock-solid foundation first — the **waiting room**, **starting a match with a fair turn order**, **rolling dice and moving around the board**, and now **handing out the bomb** are done. The rest of the "fun stuff" (the countdown, explosions, cards, visuals) sits on top of this groundwork.
 
 ---
 

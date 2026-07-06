@@ -46,6 +46,15 @@ const SPAWN_STRIDE = BOARD_SIZE / MAX_PLAYERS;
 // Standard six-sided die: server RNG yields an integer in [DICE_MIN_VALUE, DICE_MAX_VALUE].
 const DICE_MIN_VALUE = 1;
 const DICE_MAX_VALUE = 6;
+// Bomb counter: when the bomb is armed, the server RNG picks a fresh integer in
+// [BOMB_COUNTER_MIN, BOMB_COUNTER_MAX] (inclusive) — the steps remaining before it
+// explodes. Decrement/explosion logic arrives in Features 1.5/1.6.
+const BOMB_COUNTER_MIN = 60;
+const BOMB_COUNTER_MAX = 120;
+// The die face that arms the bomb: the first player in a match to roll this value receives
+// it (GDD "first player to roll a 6"). Named separately from DICE_MAX_VALUE because it is a
+// game rule, not intrinsically tied to the die's top face.
+const BOMB_ARM_ROLL = 6;
 
 // Match-loop frequency (ticks per second). Only affects how quickly the server
 // reacts to inbound messages — all gameplay is turn/step-based, never time-based,

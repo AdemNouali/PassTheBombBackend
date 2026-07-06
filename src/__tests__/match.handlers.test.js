@@ -854,7 +854,15 @@ group("DD. rollDice: moves roller, advances turn, broadcasts 4 -> 1 -> 3 -> 1");
   eq("the other player did NOT move", playerById(s, other).currentTile, otherStart);
   eq("turn advanced to the other player", s.currentTurnUserId, other);
   eq("turnChanged payload matches new current", (turnChangedPayload(disp) || {}).currentPlayerId, other);
-  eq("bomb still inert (deferred to 1.4+)", s.bomb, { currentHolderUserId: null, counterValue: 0, isActive: false });
+  // Feature 1.4: a rolled 6 arms the bomb to the roller; any other value leaves it inert.
+  if (dr.value === 6) {
+    eq("rolled 6 -> bomb armed to roller", s.bomb.currentHolderUserId, roller);
+    eq("rolled 6 -> bomb active", s.bomb.isActive, true);
+    check("rolled 6 -> counter in [60,120]", s.bomb.counterValue >= 60 && s.bomb.counterValue <= 120, "counter=" + s.bomb.counterValue);
+    eq("rolled 6 -> roller hasBomb", playerById(s, roller).hasBomb, true);
+  } else {
+    eq("non-6 -> bomb still inert", s.bomb, { currentHolderUserId: null, counterValue: 0, isActive: false });
+  }
   const wire = lastBroadcastState(disp);
   eq("final matchState shows roller's new tile", playerById(wire, roller).currentTile, playerById(s, roller).currentTile);
   eq("final matchState shows the advanced turn", wire.currentTurnUserId, other);
@@ -963,7 +971,12 @@ group("JJ. Turn rotation cycles through turnOrder and wraps (3 players)");
   s = applyRoll(s, order[2], makeDispatcher());
   eq("order[2] rolls -> wraps to order[0]", s.currentTurnUserId, order[0]);
   check("all players still alive & connected", s.players.every((p) => p.isAlive && p.connected));
-  eq("counter still 0 across the round (bomb inert)", s.bomb.counterValue, 0);
+  // Feature 1.4: any of the three rolls could be a 6 and arm the bomb, so accept either an
+  // inert counter (no 6 this round) or a valid armed counter. JJ's focus is turn rotation;
+  // the dedicated 1.4 groups (PP–SS) rigorously verify arming.
+  check("counter is 0 (no 6) or a valid armed value (a 6 armed it) across the round",
+    s.bomb.counterValue === 0 || (s.bomb.counterValue >= 60 && s.bomb.counterValue <= 120),
+    "counter=" + s.bomb.counterValue);
 }
 
 // --- KK. Handler-level wrapping past tile 39 ---------------------------------
@@ -1063,6 +1076,280 @@ group("OO. Same-tick ordering: sequential rolls each validate against the live t
   eq("only one diceResult (the out-of-turn roll was ignored)", disp2.broadcasts.filter((x) => x.opcode === 4).length, 1);
   eq("the out-of-turn player did not move", playerById(s2, nonCur).currentTile, nonCurStart);
   eq("turn advanced to the (previously non-current) player", s2.currentTurnUserId, nonCur);
+}
+
+// =============================================================================
+// Feature 1.4 — bomb initialization (first 6 arms the bomb)
+// =============================================================================
+
+// --- PP. rollBombCounter range (statistical) --------------------------------
+group("PP. rollBombCounter: integer in [60,120], endpoints reachable");
+{
+  eq("BOMB_COUNTER_MIN compiled to 60", context.BOMB_COUNTER_MIN, 60);
+  eq("BOMB_COUNTER_MAX compiled to 120", context.BOMB_COUNTER_MAX, 120);
+  eq("BOMB_ARM_ROLL compiled to 6", context.BOMB_ARM_ROLL, 6);
+  const seen = {};
+  let allInRange = true, allInt = true;
+  const N = 20000;
+  for (let i = 0; i < N; i++) {
+    const v = context.rollBombCounter();
+    if (v < 60 || v > 120) allInRange = false;
+    if (v !== Math.floor(v)) allInt = false;
+    seen[v] = (seen[v] || 0) + 1;
+  }
+  check("all counters within [60,120] over " + N + " samples", allInRange);
+  check("all counters are integers", allInt);
+  check("min endpoint 60 observed", seen[60] > 0);
+  check("max endpoint 120 observed", seen[120] > 0);
+  check("a mid value (90) observed", seen[90] > 0);
+}
+
+// --- QQ. armBomb mutation (deterministic) -----------------------------------
+group("QQ. armBomb sets holder + bomb fields exactly, given an explicit counter");
+{
+  let s = startedMatch(["u1", "u2"]);
+  context.armBomb(s, "u2", 87); // explicit counter -> exact assertion (RNG lives in rollBombCounter)
+  eq("holder set to u2", s.bomb.currentHolderUserId, "u2");
+  eq("counter set exactly", s.bomb.counterValue, 87);
+  eq("bomb active", s.bomb.isActive, true);
+  eq("u2 hasBomb true", playerById(s, "u2").hasBomb, true);
+  eq("u1 hasBomb still false", playerById(s, "u1").hasBomb, false);
+  eq("exactly one holder flagged", s.players.filter((p) => p.hasBomb).length, 1);
+
+  // Defensive: arming an unknown holder is a no-op (no throw, no mutation).
+  let s2 = startedMatch(["a", "b"]);
+  const before = snap(s2);
+  let threw = false;
+  try { context.armBomb(s2, "ghost", 100); } catch (e) { threw = true; }
+  check("armBomb on unknown holder does not throw", !threw);
+  eq("armBomb on unknown holder leaves state unchanged", snap(s2), before);
+}
+
+// --- RR. First 6 arms the bomb through the real handler (property test) ------
+group("RR. First 6 rolled arms the bomb to that roller; never re-arms afterwards");
+{
+  let s = startedMatch(["u1", "u2"]);
+  check("bomb starts inert", !s.bomb.isActive && s.bomb.currentHolderUserId === null && s.bomb.counterValue === 0);
+  check("no player holds a bomb at start", s.players.every((p) => p.hasBomb === false));
+
+  const N = 400; // P(no 6 in 400 rolls) = (5/6)^400 ~ 1e-32
+  let armedAtRoll = -1, armedHolder = null, armedCounter = -1;
+  let sawPostArmSix = false;
+  let invariantOk = true;
+
+  for (let k = 0; k < N; k++) {
+    const roller = s.currentTurnUserId;
+    const wasActive = s.bomb.isActive;
+    const disp = makeDispatcher();
+    s = applyRoll(s, roller, disp);
+    const dr = diceResultPayload(disp);
+
+    if (!wasActive) {
+      if (dr.value === 6) {
+        // The arming roll.
+        armedAtRoll = k;
+        armedHolder = roller;
+        armedCounter = s.bomb.counterValue;
+        if (s.bomb.currentHolderUserId !== roller) invariantOk = false;
+        if (s.bomb.isActive !== true) invariantOk = false;
+        if (!(armedCounter >= 60 && armedCounter <= 120)) invariantOk = false;
+        if (playerById(s, roller).hasBomb !== true) invariantOk = false;
+        if (s.players.filter((p) => p.hasBomb).length !== 1) invariantOk = false;
+      } else {
+        // Still pre-bomb: must remain fully inert.
+        if (s.bomb.isActive || s.bomb.currentHolderUserId !== null || s.bomb.counterValue !== 0) invariantOk = false;
+        if (s.players.some((p) => p.hasBomb)) invariantOk = false;
+      }
+    } else {
+      // Already armed — never re-arm, even on a later 6.
+      if (s.bomb.currentHolderUserId !== armedHolder) invariantOk = false;
+      if (s.bomb.counterValue !== armedCounter) invariantOk = false;
+      if (s.players.filter((p) => p.hasBomb).length !== 1) invariantOk = false;
+      if (dr.value === 6) sawPostArmSix = true;
+    }
+
+    if (armedAtRoll >= 0 && sawPostArmSix) break;
+  }
+
+  check("bomb was armed within " + N + " rolls", armedAtRoll >= 0);
+  check("every arming / no-re-arm invariant held on every roll", invariantOk);
+  check("a later 6 after arming did NOT re-arm (holder & counter frozen)", sawPostArmSix, "no post-arm 6 observed in window");
+  check("armed counter in [60,120]", armedCounter >= 60 && armedCounter <= 120, "counter=" + armedCounter);
+}
+
+// --- SS. Guard: no re-arm once active; a rejected roll never arms -------------
+group("SS. Once armed the bomb never re-arms; a rejected roll never arms (deterministic)");
+{
+  // Pre-arm to a fixed holder/counter, then roll many times: holder & counter must never move,
+  // regardless of whether any roll is a 6. Exercises the !isActive guard without forcing a die.
+  let s = startedMatch(["u1", "u2"]);
+  context.armBomb(s, "u2", 77);
+  const HOLD = "u2", CNT = 77;
+  let guardOk = true;
+  for (let k = 0; k < 60; k++) {
+    const roller = s.currentTurnUserId;
+    s = applyRoll(s, roller, makeDispatcher());
+    if (s.bomb.currentHolderUserId !== HOLD) guardOk = false;
+    if (s.bomb.counterValue !== CNT) guardOk = false;
+    if (!s.bomb.isActive) guardOk = false;
+    if (playerById(s, HOLD).hasBomb !== true) guardOk = false;
+    if (s.players.filter((p) => p.hasBomb).length !== 1) guardOk = false;
+  }
+  check("armed holder + counter unchanged across 60 rolls (incl. any 6s)", guardOk);
+
+  // A rejected roll (out-of-turn) must not arm the bomb.
+  let s2 = startedMatch(["u1", "u2"]);
+  const nonTurn = otherPlayer(s2, s2.currentTurnUserId);
+  const before = snap(s2);
+  const disp = makeDispatcher();
+  const r = loop(s2, [rollMsg(nonTurn)], 1, disp);
+  eq("out-of-turn roll: bomb still inert", r.state.bomb, { currentHolderUserId: null, counterValue: 0, isActive: false });
+  eq("out-of-turn roll: whole state unchanged", snap(r.state), before);
+  eq("out-of-turn roll: no broadcasts", disp.broadcasts.length, 0);
+}
+
+// --- TT. Deterministic arming via forced RNG (first-6, guard, crash-safety, anti-spoof) ---
+// A real 6 can't be forced through the normal path, so we install a controllable Math.random
+// INSIDE the vm context (context.Math isn't reflected out to the sandbox — only globals the
+// code assigns are — so the stub is installed via runInContext and driven through the shared
+// __rng object). Outside a withRandom(...) block it delegates to the real RNG, so every earlier
+// group is unaffected. 0.9 -> die 6, counter 114; 0.0 -> die 1.
+vm.runInContext(
+  "var __realRandom = Math.random;" +
+  "var __rng = { queue: [], fallback: 0.9, stubbed: false };" +
+  "Math.random = function () {" +
+  "  if (!__rng.stubbed) return __realRandom();" +
+  "  return __rng.queue.length ? __rng.queue.shift() : __rng.fallback;" +
+  "};",
+  context, { filename: "rng-stub.js" },
+);
+function withRandom(queue, fallback, fn) {
+  context.__rng.queue = queue.slice();
+  context.__rng.fallback = fallback;
+  context.__rng.stubbed = true;
+  try { return fn(); } finally { context.__rng.stubbed = false; context.__rng.queue = []; }
+}
+
+group("TT. Deterministic arming: forced 6 arms; guard, crash-safety and anti-spoof hold");
+{
+  // Sanity: the stub actually reaches the bundled RNG helpers.
+  withRandom([], 0.9, () => eq("forced 0.9 -> rollDie 6", context.rollDie(), 6));
+  withRandom([], 0.0, () => eq("forced 0.0 -> rollDie 1", context.rollDie(), 1));
+  withRandom([], 0.9, () => eq("forced 0.9 -> rollBombCounter 114", context.rollBombCounter(), 114));
+
+  // (a) A forced 6 on the FIRST roll arms the bomb to that roller with the forced counter.
+  {
+    let s = startedMatch(["u1", "u2"]);
+    const roller = s.currentTurnUserId;
+    const start = playerById(s, roller).currentTile;
+    const disp = makeDispatcher();
+    withRandom([0.9, 0.5], 0.9, () => { s = applyRoll(s, roller, disp); }); // die 6, counter 90
+    eq("forced first 6 -> diceResult value 6", diceResultPayload(disp).value, 6);
+    eq("forced first 6 -> roller moved 6", playerById(s, roller).currentTile, context.computeDestination(start, 6));
+    eq("forced first 6 -> bomb active", s.bomb.isActive, true);
+    eq("forced first 6 -> holder is roller", s.bomb.currentHolderUserId, roller);
+    eq("forced first 6 -> counter is the forced 90", s.bomb.counterValue, 90);
+    eq("forced first 6 -> roller hasBomb", playerById(s, roller).hasBomb, true);
+    eq("forced first 6 -> exactly one holder", s.players.filter((p) => p.hasBomb).length, 1);
+  }
+
+  // (b) Forced non-6, repeatedly, never arms.
+  {
+    let s = startedMatch(["u1", "u2"]);
+    let armedEver = false;
+    for (let k = 0; k < 10; k++) {
+      const roller = s.currentTurnUserId;
+      withRandom([], 0.0, () => { s = applyRoll(s, roller, makeDispatcher()); }); // always rolls 1
+      if (s.bomb.isActive) armedEver = true;
+    }
+    check("ten forced 1s never arm the bomb", !armedEver);
+    eq("bomb still inert after ten non-6 rolls", s.bomb, { currentHolderUserId: null, counterValue: 0, isActive: false });
+  }
+
+  // (c) A forced 6 AFTER the bomb is already active never re-arms (guard holds under a real 6).
+  {
+    let s = startedMatch(["u1", "u2"]);
+    const roller = s.currentTurnUserId;         // the current-turn player (randomised)
+    const holder = otherPlayer(s, roller);      // pre-arm the OTHER (non-current) player
+    context.armBomb(s, holder, 77);
+    withRandom([0.9, 0.1], 0.9, () => { s = applyRoll(s, roller, makeDispatcher()); }); // roller forced to roll 6
+    eq("forced post-arm 6 -> holder unchanged", s.bomb.currentHolderUserId, holder);
+    eq("forced post-arm 6 -> counter still 77", s.bomb.counterValue, 77);
+    eq("forced post-arm 6 -> current roller did NOT get the bomb", playerById(s, roller).hasBomb, false);
+    eq("forced post-arm 6 -> still exactly one holder", s.players.filter((p) => p.hasBomb).length, 1);
+  }
+
+  // (d) Anti-spoof: a crafted client value:6 while the SERVER is forced to a non-6 must NOT arm.
+  {
+    let s = startedMatch(["u1", "u2"]);
+    const roller = s.currentTurnUserId;
+    const disp = makeDispatcher();
+    withRandom([], 0.0, () => { // server always rolls 1, ignoring the payload
+      s = applyRoll(s, roller, disp, undefined, { type: "rollDice", value: 6, roll: 6, steps: 6 });
+    });
+    eq("spoofed value:6 -> server diceResult is 1, not 6", diceResultPayload(disp).value, 1);
+    eq("spoofed value:6 -> bomb NOT armed (server rolled 1)", s.bomb.isActive, false);
+    eq("spoofed value:6 -> no holder", s.bomb.currentHolderUserId, null);
+    eq("spoofed value:6 -> no player flagged", s.players.filter((p) => p.hasBomb).length, 0);
+  }
+
+  // (e) Crash-safety: a forced 6 arms, but the very first broadcast throws — the arm is still
+  //     committed and the roller cannot re-roll / re-arm on the next tick.
+  {
+    let s = startedMatch(["u1", "u2"]);
+    const roller = s.currentTurnUserId;
+    const other = otherPlayer(s, roller);
+    const throwingDisp = {
+      broadcasts: [], kicked: [],
+      broadcastMessage: () => { throw new Error("broadcast boom"); },
+      broadcastMessageDeferred: () => {},
+      matchKick: () => {}, matchLabelUpdate: () => {},
+    };
+    let threw = false, r = null;
+    withRandom([0.9, 0.5], 0.9, () => {
+      try { r = HANDLERS.matchLoop(CTX, makeLogger(), NK, throwingDisp, 1, s, [rollMsg(roller)]); }
+      catch (e) { threw = true; }
+    });
+    check("arming roll: matchLoop swallows the broadcast error", !threw && r !== null);
+    const st = r.state;
+    eq("arm committed despite broadcast failure (active)", st.bomb.isActive, true);
+    eq("arm committed despite broadcast failure (holder)", st.bomb.currentHolderUserId, roller);
+    eq("arm committed despite broadcast failure (counter 90)", st.bomb.counterValue, 90);
+    eq("turn advanced despite broadcast failure", st.currentTurnUserId, other);
+    // Same roller retries next tick -> rejected (no double-arm, no re-roll, no state change).
+    const disp2 = makeDispatcher();
+    const before = snap(st);
+    const st2 = loop(st, [rollMsg(roller)], 2, disp2).state;
+    eq("retry after failed-broadcast arm: state unchanged", snap(st2), before);
+    eq("retry after failed-broadcast arm: no broadcasts", disp2.broadcasts.length, 0);
+  }
+
+  check("Math.random un-stubbed after forced-RNG tests", context.__rng.stubbed === false);
+}
+
+// --- UU. Bomb state is per-match and survives the holder's reconnect ----------
+group("UU. Bomb state is per-match and survives the holder's reconnect");
+{
+  let a = startedMatch(["a1", "a2"]);
+  let b = startedMatch(["b1", "b2"]);
+  const aRoller = a.currentTurnUserId;
+  withRandom([], 0.9, () => { a = applyRoll(a, aRoller, makeDispatcher()); }); // die 6, counter 114
+  check("match A armed", a.bomb.isActive && a.bomb.currentHolderUserId === aRoller);
+  eq("match B bomb still inert (no cross-match bleed)", b.bomb, { currentHolderUserId: null, counterValue: 0, isActive: false });
+  check("match B: no holder flagged", b.players.every((p) => p.hasBomb === false));
+
+  // Holder disconnects (playing -> retain slot) then reconnects: hasBomb + bomb preserved.
+  const holder = a.bomb.currentHolderUserId;
+  a = leave(a, [presence(holder)]);
+  eq("holder retained but disconnected", playerById(a, holder).connected, false);
+  eq("hasBomb preserved while disconnected", playerById(a, holder).hasBomb, true);
+  const aRe = attempt(a, presence(holder, holder + "-new"));
+  eq("holder reconnect accepted", aRe.accept, true);
+  a = join(a, [presence(holder, holder + "-new")]);
+  eq("holder reconnected", playerById(a, holder).connected, true);
+  eq("hasBomb still true after reconnect", playerById(a, holder).hasBomb, true);
+  eq("bomb holder unchanged after reconnect", a.bomb.currentHolderUserId, holder);
+  eq("bomb counter unchanged after reconnect", a.bomb.counterValue, 114);
 }
 
 // =============================================================================

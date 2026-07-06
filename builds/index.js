@@ -13,6 +13,15 @@ var SPAWN_STRIDE = BOARD_SIZE / MAX_PLAYERS;
 // Standard six-sided die: server RNG yields an integer in [DICE_MIN_VALUE, DICE_MAX_VALUE].
 var DICE_MIN_VALUE = 1;
 var DICE_MAX_VALUE = 6;
+// Bomb counter: when the bomb is armed, the server RNG picks a fresh integer in
+// [BOMB_COUNTER_MIN, BOMB_COUNTER_MAX] (inclusive) — the steps remaining before it
+// explodes. Decrement/explosion logic arrives in Features 1.5/1.6.
+var BOMB_COUNTER_MIN = 60;
+var BOMB_COUNTER_MAX = 120;
+// The die face that arms the bomb: the first player in a match to roll this value receives
+// it (GDD "first player to roll a 6"). Named separately from DICE_MAX_VALUE because it is a
+// game rule, not intrinsically tied to the die's top face.
+var BOMB_ARM_ROLL = 6;
 // Match-loop frequency (ticks per second). Only affects how quickly the server
 // reacts to inbound messages — all gameplay is turn/step-based, never time-based,
 // so this value never changes game outcomes.
@@ -191,11 +200,32 @@ function rollDie() {
 function broadcastDiceResult(dispatcher, playerId, value) {
     dispatcher.broadcastMessage(OP_DICE_RESULT, JSON.stringify({ type: "diceResult", playerId: playerId, value: value }));
 }
+// --- Bomb initialization (Feature 1.4) ---------------------------------------
+// Server-authoritative initial bomb counter. Impure (RNG) but SDK-free, so unit tests assert
+// its range over many samples. Yields an integer in [BOMB_COUNTER_MIN, BOMB_COUNTER_MAX].
+function rollBombCounter() {
+    return Math.floor(Math.random() * (BOMB_COUNTER_MAX - BOMB_COUNTER_MIN + 1)) + BOMB_COUNTER_MIN;
+}
+// Arm the bomb to `holderUserId` with an explicit `counterValue` — deterministic given its
+// inputs (the RNG lives in rollBombCounter) so the mutation can be unit-tested exactly. Sets
+// the holder's hasBomb flag and the bomb's holder/counter/active fields together so
+// bomb.currentHolderUserId and player.hasBomb never disagree.
+function armBomb(state, holderUserId, counterValue) {
+    var holder = findPlayer(state, holderUserId);
+    if (!holder) {
+        return; // defensive — the caller only ever passes a validated current-turn sender
+    }
+    holder.hasBomb = true;
+    state.bomb.currentHolderUserId = holderUserId;
+    state.bomb.counterValue = counterValue;
+    state.bomb.isActive = true;
+}
 // Inbound opcode 10. The current-turn player rolls a server die (1–6) and moves that many
-// tiles clockwise (wrapping). No bomb, counter, transfer, or elimination logic — the bomb
-// stays inert until Features 1.4–1.7. Any client payload is ignored; the server trusts only
-// its own RNG and the sender identity. All rejections return with no mutation and no
-// broadcast, so the last authoritative matchState is unchanged.
+// tiles clockwise (wrapping). Feature 1.4 adds bomb *initialization*: the first 6 rolled in
+// the match arms the bomb to the roller (fresh 60–120 counter). Counter decrement, transfer,
+// and explosion stay deferred to Features 1.5–1.7. Any client payload is ignored; the server
+// trusts only its own RNG and the sender identity. All rejections return with no mutation and
+// no broadcast, so the last authoritative matchState is unchanged.
 //
 // Ordering is crash-safe on purpose: every STATE mutation (move + turn advance) is committed
 // BEFORE any broadcast, so a dispatcher error mid-handler still leaves a fully-progressed,
@@ -214,9 +244,18 @@ function handleRollDice(state, senderId, logger, dispatcher) {
     if (!player || !player.isAlive) {
         return; // AR3 — eliminated players cannot roll (defence-in-depth; nothing eliminates in 1.3)
     }
-    // --- Commit all state changes first: move, then advance the turn. ---
+    // --- Commit all state changes first: move, (maybe) arm the bomb, then advance the turn. ---
     var value = rollDie();
     player.currentTile = computeDestination(player.currentTile, value);
+    // Feature 1.4 — the first 6 rolled while no bomb exists arms it to this roller. The guard
+    // (!isActive) means "no bomb armed yet this match": the only mid-match state with an inactive
+    // bomb is this pre-bomb window (rolls are rejected once phase === "ended"). A later 6 rolled
+    // once the bomb is live does NOT re-arm. The armed bomb rides the existing matchState (1)
+    // broadcast below — no extra opcode.
+    if (!state.bomb.isActive && value === BOMB_ARM_ROLL) {
+        armBomb(state, senderId, rollBombCounter());
+        logger.info("bomb_realtime_match: bomb armed to " + senderId + " with counter " + state.bomb.counterValue);
+    }
     var nextTurn = nextTurnUserId(state.turnOrderUserIds, senderId);
     if (nextTurn !== null) {
         state.currentTurnUserId = nextTurn;
