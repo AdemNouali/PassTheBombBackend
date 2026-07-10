@@ -18,6 +18,11 @@ var DICE_MAX_VALUE = 6;
 // explodes. Decrement/explosion logic arrives in Features 1.5/1.6.
 var BOMB_COUNTER_MIN = 60;
 var BOMB_COUNTER_MAX = 120;
+// The floor the counter clamps to when steps moved exceed the remaining value. The counter
+// never goes below 0 (GDD §5). Distinct from BOMB_COUNTER_MIN (the *arming* lower bound) —
+// this is the decrement floor. Reaching it is an inert resting state in Feature 1.5; the
+// explosion it eventually triggers arrives in Feature 1.6.
+var BOMB_COUNTER_FLOOR = 0;
 // The die face that arms the bomb: the first player in a match to roll this value receives
 // it (GDD "first player to roll a 6"). Named separately from DICE_MAX_VALUE because it is a
 // game rule, not intrinsically tied to the die's top face.
@@ -206,6 +211,15 @@ function broadcastDiceResult(dispatcher, playerId, value) {
 function rollBombCounter() {
     return Math.floor(Math.random() * (BOMB_COUNTER_MAX - BOMB_COUNTER_MIN + 1)) + BOMB_COUNTER_MIN;
 }
+// --- Bomb counter decrement (Feature 1.5) ------------------------------------
+// Pure: the bomb counter after moving `steps` tiles, clamped so it never drops below
+// BOMB_COUNTER_FLOOR (0) — GDD §5 "the counter never goes below 0". Bulk-by-steps is
+// observationally identical to decrementing one-per-step here because Feature 1.5 has no
+// mid-move explosion or transfer to interrupt the move; that per-step halting arrives in 1.6.
+function decrementBombCounter(counter, steps) {
+    var next = counter - steps;
+    return next < BOMB_COUNTER_FLOOR ? BOMB_COUNTER_FLOOR : next;
+}
 // Arm the bomb to `holderUserId` with an explicit `counterValue` — deterministic given its
 // inputs (the RNG lives in rollBombCounter) so the mutation can be unit-tested exactly. Sets
 // the holder's hasBomb flag and the bomb's holder/counter/active fields together so
@@ -221,11 +235,14 @@ function armBomb(state, holderUserId, counterValue) {
     state.bomb.isActive = true;
 }
 // Inbound opcode 10. The current-turn player rolls a server die (1–6) and moves that many
-// tiles clockwise (wrapping). Feature 1.4 adds bomb *initialization*: the first 6 rolled in
-// the match arms the bomb to the roller (fresh 60–120 counter). Counter decrement, transfer,
-// and explosion stay deferred to Features 1.5–1.7. Any client payload is ignored; the server
-// trusts only its own RNG and the sender identity. All rejections return with no mutation and
-// no broadcast, so the last authoritative matchState is unchanged.
+// tiles clockwise (wrapping). Feature 1.4 arms the bomb: the first 6 rolled in the match hands
+// it to the roller (fresh 60–120 counter). Feature 1.5 decrements the counter by the tiles
+// moved, clamped at 0, on any roll while the bomb is already active — regardless of whether the
+// roller holds it. The arming roll itself does NOT decrement (the counter is set fresh that
+// turn), so the decrement is gated on the bomb being active BEFORE this roll (`wasActive`).
+// Transfer, explosion, and mid-move halting stay deferred to Features 1.6–1.7. Any client
+// payload is ignored; the server trusts only its own RNG and the sender identity. All rejections
+// return with no mutation and no broadcast, so the last authoritative matchState is unchanged.
 //
 // Ordering is crash-safe on purpose: every STATE mutation (move + turn advance) is committed
 // BEFORE any broadcast, so a dispatcher error mid-handler still leaves a fully-progressed,
@@ -244,7 +261,11 @@ function handleRollDice(state, senderId, logger, dispatcher) {
     if (!player || !player.isAlive) {
         return; // AR3 — eliminated players cannot roll (defence-in-depth; nothing eliminates in 1.3)
     }
-    // --- Commit all state changes first: move, (maybe) arm the bomb, then advance the turn. ---
+    // --- Commit all state changes first: move, (maybe) arm the bomb, decrement, advance turn. ---
+    // Snapshot whether the bomb was live BEFORE this roll: the arming roll must not decrement the
+    // counter it just set fresh, so the Feature 1.5 decrement below is gated on this, not on the
+    // post-arm state.
+    var wasActive = state.bomb.isActive;
     var value = rollDie();
     player.currentTile = computeDestination(player.currentTile, value);
     // Feature 1.4 — the first 6 rolled while no bomb exists arms it to this roller. The guard
@@ -255,6 +276,13 @@ function handleRollDice(state, senderId, logger, dispatcher) {
     if (!state.bomb.isActive && value === BOMB_ARM_ROLL) {
         armBomb(state, senderId, rollBombCounter());
         logger.info("bomb_realtime_match: bomb armed to " + senderId + " with counter " + state.bomb.counterValue);
+    }
+    // Feature 1.5 — decrement the shared counter by the tiles moved (clamped at 0) whenever the
+    // bomb was already active, no matter who rolled. Skipped on the arming roll (wasActive false)
+    // so a fresh 60–120 counter is not immediately eaten by the 6 that armed it. Reaching 0 is an
+    // inert resting state here; the explosion it triggers is Feature 1.6.
+    if (wasActive) {
+        state.bomb.counterValue = decrementBombCounter(state.bomb.counterValue, value);
     }
     var nextTurn = nextTurnUserId(state.turnOrderUserIds, senderId);
     if (nextTurn !== null) {

@@ -1,0 +1,145 @@
+// Feature 1.5 — LIVE integration + authority test against a running Nakama (Docker).
+// Bomb counter decrement: once the bomb is armed, every subsequent roll drops the shared
+// counter by the exact tiles moved, clamped at 0 (never negative). The arming roll itself does
+// not decrement (1.4). In 1.5 reaching 0 is an inert resting state — no explosion, no
+// elimination, holder unchanged (transfer/explosion are 1.6/1.7). Verified over real sockets on
+// two clients, tracking the counter roll-by-roll down to the 0 floor, with both sockets agreeing.
+//
+// The die is server RNG, so — like the harness — we roll until a 6 arms the bomb (expected ~6
+// rolls), then roll on down to 0 (expected ~armedCounter/3.5 more rolls). MAX values are only
+// safety ceilings; the loops break early.
+//
+// Usage:  node tests/feature_1_5.live.mjs   (Nakama must be up on :7350 with the 1.5 bundle)
+
+import { authDevice, connect, rpc, joinMatch, sendData, waitForState, dataMessages, playerOf, makeAsserter, sleep, OP } from "./nakamaClient.mjs";
+
+const A = makeAsserter();
+const open = [];
+
+const latest = (c) => c.states[c.states.length - 1];
+const clientOf = (clients, uid) => clients.find((c) => c.userId === uid);
+
+async function main() {
+  const stamp = Date.now();
+  const dev = (n) => "ptb-1_5-live-" + stamp + "-" + n;
+
+  async function startMatch(names) {
+    const clients = [];
+    for (const nm of names) {
+      const a = await authDevice(dev(nm));
+      const c = await connect(a.token, nm);
+      open.push(c); clients.push(c);
+    }
+    const matchId = JSON.parse(await rpc(clients[0], "rpcCreateMatch")).matchId;
+    for (const c of clients) await joinMatch(c, matchId);
+    for (const c of clients) await waitForState(c, (s) => s.players.length === clients.length);
+    clients.forEach((c) => sendData(c, matchId, OP.READY, { type: "ready" }));
+    await waitForState(clients[0], (s) => s.phase === "playing");
+    return { matchId, clients };
+  }
+
+  // Roll on the current-turn player's socket; resolve with { roller, dr, after } once the
+  // resulting state lands. Both post-roll matchState broadcasts already carry the advanced turn
+  // AND the decremented counter (the handler commits state before broadcasting), so the first
+  // one that satisfies the predicate holds the value we assert on. `lastUpdated` is the monotonic
+  // signal that dodges stale earlier states that happen to share a turn holder.
+  async function rollTurn(clients, matchId, obs) {
+    const before = latest(obs);
+    const roller = before.currentTurnUserId;
+    const rc = clientOf(clients, roller);
+    const t0 = before.lastUpdated;
+    sendData(rc, matchId, OP.ROLL_DICE, { type: "rollDice" });
+    const after = await waitForState(obs, (s) => s.lastUpdated > t0 && s.currentTurnUserId !== roller, 8000);
+    const dr = dataMessages(obs, OP.DICE_RESULT).pop();
+    return { roller, dr, after };
+  }
+
+  // Roll until the first 6 arms the bomb; returns { armedHolder, armedCounter }.
+  async function armBombLive(clients, matchId, obs) {
+    const MAX = 60; // P(no 6 in 60 rolls) = (5/6)^60 ~ 2e-5
+    for (let k = 0; k < MAX; k++) {
+      const { roller, dr, after } = await rollTurn(clients, matchId, obs);
+      if (dr && dr.value === 6) return { armedHolder: roller, armedCounter: after.bomb.counterValue };
+    }
+    throw new Error("bomb was not armed within " + MAX + " rolls");
+  }
+
+  const { matchId, clients } = await startMatch(["d-A", "d-B"]);
+  const [c1, c2] = clients;
+  const otherClient = (uid) => (uid === c1.userId ? c2 : c1);
+
+  A.group("L0. Arm the bomb (first 6) with a fresh 60–120 counter — no decrement on the arming roll");
+  const { armedHolder, armedCounter } = await armBombLive(clients, matchId, c1);
+  {
+    const s = latest(c1);
+    A.check("bomb active after the arming 6", s.bomb.isActive === true);
+    A.check("holder is the roller who rolled the 6", s.bomb.currentHolderUserId === armedHolder);
+    A.check("fresh counter in [60,120] (arming roll did not decrement it)",
+      armedCounter >= 60 && armedCounter <= 120, "counter=" + armedCounter);
+    A.check("exactly one holder flagged", s.players.filter((p) => p.hasBomb).length === 1);
+    // The second socket must converge on the same armed bomb.
+    const oc = otherClient(armedHolder);
+    const os = await waitForState(oc, (t) => t.bomb.isActive && t.bomb.counterValue === armedCounter, 8000);
+    A.check("other socket agrees on holder + fresh counter",
+      os.bomb.currentHolderUserId === armedHolder && os.bomb.counterValue === armedCounter);
+  }
+
+  A.group("L1. Each subsequent roll decrements the counter by the tiles moved, clamped at 0");
+  {
+    let expected = armedCounter;
+    let trackOk = true, holderFrozen = true, stayedActive = true, noElimination = true;
+    let reachedZero = false;
+    const MAX = 130; // ceiling >= max armed counter guarantees the 0 floor is reached; breaks early
+    for (let k = 0; k < MAX && !reachedZero; k++) {
+      const { dr, after } = await rollTurn(clients, matchId, c1);
+      expected = Math.max(0, expected - (dr ? dr.value : 0));
+      if (after.bomb.counterValue !== expected) trackOk = false;
+      if (after.bomb.currentHolderUserId !== armedHolder) holderFrozen = false;
+      if (after.bomb.isActive !== true) stayedActive = false;
+      if (!after.players.every((p) => p.isAlive)) noElimination = false;
+      if (expected === 0) reachedZero = true;
+    }
+    // Let the last roll's trailing broadcast settle on both sockets, then read each socket's
+    // latest state directly — a race-free way to confirm both agree at the 0 floor.
+    await sleep(400);
+    const s1 = latest(c1).bomb, s2 = latest(c2).bomb;
+    A.check("counter tracked the exact decrement on every roll", trackOk);
+    A.check("counter reached the 0 floor within the run", reachedZero);
+    A.check("counter clamped at 0 (never observed negative)", trackOk && reachedZero);
+    A.check("holder stayed frozen across all decrements (no transfer in 1.5)", holderFrozen);
+    A.check("bomb stayed active all the way down to 0 (no explosion in 1.5)", stayedActive);
+    A.check("nobody was eliminated at 0 (elimination is 1.6)", noElimination);
+    A.check("holder's socket reads counter 0 with the bomb still live", s1.counterValue === 0 && s1.isActive === true);
+    A.check("the other socket agrees: counter 0, bomb still live", s2.counterValue === 0 && s2.isActive === true);
+  }
+
+  A.group("L2. Authority: an out-of-turn roll decrements nothing");
+  {
+    const { matchId: m2, clients: cl2 } = await startMatch(["d2-A", "d2-B"]);
+    await armBombLive(cl2, m2, cl2[0]);
+    await sleep(400); // drain the arming rolls' trailing broadcasts before baselining
+    const before = latest(cl2[0]);
+    const turn = before.currentTurnUserId;
+    const nonTurn = cl2.find((c) => c.userId !== turn);
+    const diceBefore = dataMessages(cl2[0], OP.DICE_RESULT).length;
+    sendData(nonTurn, m2, OP.ROLL_DICE, { type: "rollDice" });
+    await sleep(1500);
+    const after = latest(cl2[0]);
+    // A rejected roll produces NO broadcast, so lastUpdated is the authoritative "did the server
+    // mutate/broadcast" signal — robust to trailing duplicate broadcasts that raw state counts are not.
+    A.check("out-of-turn roll produced no diceResult", dataMessages(cl2[0], OP.DICE_RESULT).length === diceBefore);
+    A.check("out-of-turn roll did not advance state (lastUpdated unchanged)", after.lastUpdated === before.lastUpdated);
+    A.check("counter unchanged after the rejected roll", after.bomb.counterValue === before.bomb.counterValue);
+    A.check("turn holder unchanged after the rejected roll", after.currentTurnUserId === turn);
+  }
+}
+
+main().then(() => finish()).catch((e) => { console.error("\nFATAL: " + (e && e.stack ? e.stack : e)); finish(1); });
+
+function finish(forceCode) {
+  open.forEach((c) => { try { c.ws.close(); } catch {} });
+  const fails = A.summary("LIVE 1.5 RESULT");
+  const code = forceCode != null ? forceCode : (fails > 0 ? 1 : 0);
+  if (code === 0) console.log("ALL LIVE 1.5 SCENARIOS PASSED");
+  setTimeout(() => process.exit(code), 200);
+}

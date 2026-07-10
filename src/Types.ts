@@ -51,6 +51,11 @@ const DICE_MAX_VALUE = 6;
 // explodes. Decrement/explosion logic arrives in Features 1.5/1.6.
 const BOMB_COUNTER_MIN = 60;
 const BOMB_COUNTER_MAX = 120;
+// The floor the counter clamps to when steps moved exceed the remaining value. The counter
+// never goes below 0 (GDD §5). Distinct from BOMB_COUNTER_MIN (the *arming* lower bound) —
+// this is the decrement floor. Reaching it is an inert resting state in Feature 1.5; the
+// explosion it eventually triggers arrives in Feature 1.6.
+const BOMB_COUNTER_FLOOR = 0;
 // The die face that arms the bomb: the first player in a match to roll this value receives
 // it (GDD "first player to roll a 6"). Named separately from DICE_MAX_VALUE because it is a
 // game rule, not intrinsically tied to the die's top face.

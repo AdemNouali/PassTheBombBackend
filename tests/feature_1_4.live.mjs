@@ -1,8 +1,9 @@
 // Feature 1.4 — LIVE integration + authority test against a running Nakama (Docker).
 // Bomb initialization: the first 6 rolled in a match arms the bomb to that roller with a
-// fresh 60–120 counter (server RNG); later 6s never re-arm and (in 1.4) the counter never
-// decrements. Verified over real sockets, on more than one client, with holder + counter
-// frozen once armed.
+// fresh 60–120 counter (server RNG); later 6s never re-arm. Verified over real sockets on more
+// than one client, with the holder frozen once armed. (Against the current 1.5 server the
+// counter now decrements per roll — the "no re-arm" guarantee is checked via the frozen holder
+// and fresh-counter identity, while the counter is tracked as it decrements.)
 //
 // The die is server RNG, so — like the harness property test — we roll until a 6 appears
 // (expected ~6 rolls; the MAX is only a safety ceiling and the loops break early).
@@ -93,22 +94,26 @@ async function main() {
     A.check("bomb was armed within " + MAX + " rolls", armed);
   }
 
-  A.group("L1. Once armed, later rolls (incl. a 6) never re-arm — holder & counter frozen");
+  A.group("L1. Once armed, later rolls (incl. a 6) never RE-ARM — holder frozen; counter decrements (1.5)");
   {
     const MAX = 80; // ceiling; breaks early once a post-arm 6 is observed
-    let frozenOk = true, sawPostArmSix = false;
+    let expected = armedCounter; // Feature 1.5: the armed counter, decremented as later rolls move.
+    let holderFrozen = true, stayedActive = true, oneHolder = true, counterTracks = true, sawPostArmSix = false;
     for (let k = 0; k < MAX; k++) {
       const { dr, after } = await rollTurn(clients, matchId, c1);
-      if (after.bomb.currentHolderUserId !== armedHolder) frozenOk = false;
-      if (after.bomb.counterValue !== armedCounter) frozenOk = false;
-      if (after.bomb.isActive !== true) frozenOk = false;
-      if (after.players.filter((p) => p.hasBomb).length !== 1) frozenOk = false;
+      expected = Math.max(0, expected - (dr ? dr.value : 0));
+      if (after.bomb.currentHolderUserId !== armedHolder) holderFrozen = false;
+      if (after.bomb.isActive !== true) stayedActive = false;
+      if (after.players.filter((p) => p.hasBomb).length !== 1) oneHolder = false;
+      if (after.bomb.counterValue !== expected) counterTracks = false;
       if (dr && dr.value === 6) sawPostArmSix = true;
       if (sawPostArmSix && k >= 6) break; // caught a post-arm 6 and rolled a few — done
     }
-    A.check("holder unchanged across post-arm rolls", frozenOk && armedHolder !== null);
-    A.check("counter frozen across post-arm rolls (no decrement in 1.4)", frozenOk);
-    A.check("a later 6 did NOT re-arm the bomb", sawPostArmSix, "no post-arm 6 in window (holder/counter still verified frozen)");
+    A.check("holder unchanged across post-arm rolls (no re-arm)", holderFrozen && armedHolder !== null);
+    A.check("bomb stayed active across post-arm rolls", stayedActive);
+    A.check("exactly one holder flagged throughout", oneHolder);
+    A.check("counter decremented by the tiles moved each roll (Feature 1.5)", counterTracks);
+    A.check("a later 6 did NOT re-arm the bomb (holder identity preserved)", sawPostArmSix, "no post-arm 6 in window (holder/active/one-holder still verified)");
   }
 
   A.group("L2. Authority: an out-of-turn roll never arms the bomb");
