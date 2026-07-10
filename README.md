@@ -113,14 +113,32 @@ Now the star of the game shows up: **the bomb**. This feature decides **who star
 
 ---
 
+### Feature 1.5 — The Countdown Starts Ticking Down ✅ (Done & approved)
+
+Now the bomb's countdown **comes to life**. Once the bomb is in play, this feature makes the number **tick down as players move**:
+
+- ⏱️ **Every move ticks the countdown down** — each time a player moves, the countdown drops by **exactly the number of steps they moved** (roll a 4, the countdown goes down by 4). Everyone watches the same number fall.
+- 👣 **It counts down no matter who moves** — it's **one shared countdown for the whole table**, not just the bomb-holder's. Anyone's move ticks it down, so the pressure builds on everyone.
+- 🛑 **It never goes below zero** — if a player rolls more steps than the countdown has left, it simply **stops at zero** instead of going negative.
+- 🆕 **The starting number stays fresh** — the lucky six that first hands out the bomb **doesn't immediately eat into** the brand-new countdown; the ticking begins on the moves that follow.
+- 👀 **Everyone sees the same number** — the countdown is identical on every player's screen at every moment.
+- 🛡️ **Still cheat-proof** — an out-of-turn or invalid move **never** changes the countdown.
+
+> In plain words: **the tension is on** — the bomb's timer now visibly counts down with every move around the board.
+>
+> *Honest note:* for now, when the countdown reaches **zero it simply waits there** — the actual **explosion and elimination** are the very next feature. This step is purely about the number **ticking down correctly**.
+
+---
+
 ## 🔍 How we make sure it actually works
 
 We don't just hope it works — we **prove it**, with two kinds of automated testing that re-run every time anything changes:
 
-- 🧪 **Rules checks** — around **300 quick checks** that run the game's rules through every situation we could think of: normal play, awkward timing, people leaving at the worst possible moment, two games running at the same time, dice rolls and movement, handing out the bomb, and deliberately "bad" or cheating messages.
-- 🌐 **Real-server play-throughs** — around **100 tests** that **start the actual game server and act like real players** on real connections: joining, readying up, starting a match, rolling and moving, getting the bomb on a rolled six, losing connection and rejoining mid-game, and trying to do things they shouldn't.
-- ✅ **Everything passes** — about **400 checks in total**, with **zero crashes and zero errors**.
-- 🔧 **We actively hunt for problems** — during review we **found and fixed several real issues before any player could ever hit them**: a moment where a game could briefly accept more than 4 players, leftover empty rooms, making sure a single bad message can **never** crash a game in progress, and — newest — guaranteeing a dice roll **can't be triggered twice or leave the game half-finished** even if the network stumbles mid-move.
+- 🧪 **Rules checks** — around **380 quick checks** that run the game's rules through every situation we could think of: normal play, awkward timing, people leaving at the worst possible moment, two games running at the same time, dice rolls and movement, handing out the bomb, the countdown ticking down, and deliberately "bad" or cheating messages.
+- 🌐 **Real-server play-throughs** — around **140 tests** that **start the actual game server and act like real players** on real connections: joining, readying up, starting a match, rolling and moving, getting the bomb on a rolled six, watching the countdown fall all the way to zero, losing connection and rejoining mid-game, and trying to do things they shouldn't.
+- ✅ **Everything passes** — over **500 checks in total**, with **zero crashes and zero errors**.
+- 🔁 **Every feature re-tests the whole game** — from now on, adding a new feature re-runs the **entire history of features from the very first one**, not just the new part. This immediately catches anything a new feature might accidentally change about older behaviour — and it already did: adding the countdown revealed an out-of-date check from the previous feature, which we fixed on the spot.
+- 🔧 **We actively hunt for problems** — during review we **found and fixed several real issues before any player could ever hit them**: a moment where a game could briefly accept more than 4 players, leftover empty rooms, making sure a single bad message can **never** crash a game in progress, and guaranteeing a dice roll **can't be triggered twice or leave the game half-finished** even if the network stumbles mid-move.
 
 These tests stay in the project, so every future change is **automatically re-checked** — nothing we've already built can quietly break.
 
@@ -136,14 +154,15 @@ Where we are in the overall journey:
 | **1.2 — Start & turn order** | Ready up, the match begins, fair random turn order & starting spots | ✅ **Done** |
 | **1.3 — Dice & movement** | Rolling dice, moving around the board, turns passing automatically | ✅ **Done** |
 | **1.4 — Getting the bomb into play** | Handing the bomb to the first player to roll a six, with a random countdown | ✅ **Done** |
-| 1.5–1.6 — The countdown & explosion | The countdown ticking down as people move, and the bomb going off | 🔜 Next |
+| **1.5 — The countdown ticks down** | The countdown falling with every move, stopping neatly at zero | ✅ **Done** |
+| 1.6 — The explosion | The bomb going off at zero and eliminating whoever's holding it | 🔜 Next |
 | 1.7–1.9 — Passing, turns & winning | Bomb passing, turn flow, declaring a winner | ⬜ Planned |
 | **Phase 2 — Power cards** | Freeze, push, pull, add-time, dodge | ⬜ Planned |
 | **Phase 3 — The playable app** | The actual game players see and touch (Unity) | ⬜ Planned |
 | **Phase 4 — Polish** | Art, sound, effects, performance | ⬜ Planned |
 | **Phase 5 — Online & robustness** | Matchmaking, private rooms, reliability | ⬜ Planned |
 
-We're moving through **Stage 1**, building the rock-solid foundation first — the **waiting room**, **starting a match with a fair turn order**, **rolling dice and moving around the board**, and now **handing out the bomb** are done. The rest of the "fun stuff" (the countdown, explosions, cards, visuals) sits on top of this groundwork.
+We're moving through **Stage 1**, building the rock-solid foundation first — the **waiting room**, **starting a match with a fair turn order**, **rolling dice and moving around the board**, **handing out the bomb**, and now **the countdown ticking down** are done. The rest of the "fun stuff" (the explosion, passing the bomb, cards, visuals) sits on top of this groundwork.
 
 ---
 
