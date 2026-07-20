@@ -59,7 +59,16 @@ async function main() {
     A.check("turn advanced to the other player", moved.currentTurnUserId === other);
     const tc = dataMessages(oc, OP.TURN_CHANGED).pop();
     A.check("turnChanged (opcode 3) received matching the new current", !!tc && tc.currentPlayerId === other);
-    A.check("bomb still inert (counter 0, inactive)", moved.bomb.counterValue === 0 && moved.bomb.isActive === false);
+    // Feature 1.4 supersedes the original "always inert" assertion: a first-roll 6
+    // legitimately arms the bomb to the roller with a fresh [60,120] counter.
+    if (dr && dr.value === 6) {
+      A.check("first roll was a 6: bomb armed to the roller (1.4)",
+        moved.bomb.isActive === true && moved.bomb.currentHolderUserId === roller &&
+        moved.bomb.counterValue >= 60 && moved.bomb.counterValue <= 120,
+        "active " + moved.bomb.isActive + " counter " + moved.bomb.counterValue);
+    } else {
+      A.check("no 6 yet: bomb still inert (counter 0, inactive)", moved.bomb.counterValue === 0 && moved.bomb.isActive === false);
+    }
   }
 
   A.group("L1. Authority: a non-turn player's rollDice is ignored (no change, no diceResult)");
@@ -144,10 +153,26 @@ async function main() {
     A.check("order[1] rolls -> order[2]", s2.currentTurnUserId === order[2]);
 
     sendData(clientOf(clients, order[2]), matchId, OP.ROLL_DICE, { type: "rollDice" });
-    const s3 = await waitForState(clients[0], (s) => s.currentTurnUserId === order[0], 8000);
+    // The wrap target equals the START turn (order[0]), and waitForState scans history —
+    // without the lastUpdated guard this resolves to the stale pre-round snapshot and the
+    // checks below pass vacuously (latent bug exposed by the 1.4/1.5-aware assertion).
+    const s3 = await waitForState(clients[0], (s) => s.lastUpdated > s2.lastUpdated && s.currentTurnUserId === order[0], 8000);
     A.check("order[2] rolls -> wraps back to order[0]", s3.currentTurnUserId === order[0]);
     A.check("all three players still alive", s3.players.every((p) => p.isAlive));
-    A.check("counter still 0 across the round (bomb inert)", s3.bomb.counterValue === 0);
+    // Features 1.4/1.5 supersede the original "counter stays 0" assertion: any 6 in the
+    // round arms the bomb (fresh [60,120]), and rolls after the arming one decrement it.
+    const vals = dataMessages(clients[0], OP.DICE_RESULT).map((d) => d && d.value);
+    const firstSix = vals.indexOf(6);
+    if (firstSix === -1) {
+      A.check("no 6 this round: bomb still inert (counter 0, inactive)",
+        s3.bomb.counterValue === 0 && s3.bomb.isActive === false);
+    } else {
+      const eaten = vals.slice(firstSix + 1).reduce((a, b) => a + b, 0);
+      A.check("a 6 armed the bomb mid-round: active, counter = fresh minus later rolls",
+        s3.bomb.isActive === true &&
+        s3.bomb.counterValue >= Math.max(0, 60 - eaten) && s3.bomb.counterValue <= 120 - eaten,
+        "rolls " + JSON.stringify(vals) + " counter " + s3.bomb.counterValue);
+    }
   }
 }
 
