@@ -1,9 +1,10 @@
 // Feature 1.5 — LIVE integration + authority test against a running Nakama (Docker).
 // Bomb counter decrement: once the bomb is armed, every subsequent roll drops the shared
-// counter by the exact tiles moved, clamped at 0 (never negative). The arming roll itself does
-// not decrement (1.4). In 1.5 reaching 0 is an inert resting state — no explosion, no
-// elimination, holder unchanged (transfer/explosion are 1.6/1.7). Verified over real sockets on
-// two clients, tracking the counter roll-by-roll down to the 0 floor, with both sockets agreeing.
+// counter by the exact tiles moved (per step since 1.6). The arming roll itself does not
+// decrement (1.4). UPDATED FOR 1.6: reaching 0 is no longer an inert resting state — the
+// roll that lands the counter on 0 DETONATES the bomb (holder eliminated, bomb deactivated),
+// so the L1 run now tracks the countdown to its explosion. Verified over real sockets on two
+// clients, with both sockets agreeing on the final exploded state.
 //
 // The die is server RNG, so — like the harness — we roll until a 6 arms the bomb (expected ~6
 // rolls), then roll on down to 0 (expected ~armedCounter/3.5 more rolls). MAX values are only
@@ -84,33 +85,55 @@ async function main() {
       os.bomb.currentHolderUserId === armedHolder && os.bomb.counterValue === armedCounter);
   }
 
-  A.group("L1. Each subsequent roll decrements the counter by the tiles moved, clamped at 0");
+  A.group("L1. Rolls decrement the counter per step down to 0 — where the bomb DETONATES (1.6)");
   {
     let expected = armedCounter;
     let trackOk = true, holderFrozen = true, stayedActive = true, noElimination = true;
-    let reachedZero = false;
-    const MAX = 130; // ceiling >= max armed counter guarantees the 0 floor is reached; breaks early
-    for (let k = 0; k < MAX && !reachedZero; k++) {
-      const { dr, after } = await rollTurn(clients, matchId, c1);
-      expected = Math.max(0, expected - (dr ? dr.value : 0));
-      if (after.bomb.counterValue !== expected) trackOk = false;
-      if (after.bomb.currentHolderUserId !== armedHolder) holderFrozen = false;
-      if (after.bomb.isActive !== true) stayedActive = false;
-      if (!after.players.every((p) => p.isAlive)) noElimination = false;
-      if (expected === 0) reachedZero = true;
+    let detonated = false, boomState = null;
+    const MAX = 130; // ceiling >= max armed counter guarantees the detonation; breaks early
+    for (let k = 0; k < MAX && !detonated; k++) {
+      // Wait on lastUpdated alone here: the detonating roll may hand the turn BACK to the
+      // sole survivor (self-turn in a 2-player match), so "turn changed" is not a safe
+      // signal for the final roll the way it is in rollTurn().
+      const before = latest(c1);
+      const roller = before.currentTurnUserId;
+      const rc = clientOf(clients, roller);
+      const t0 = before.lastUpdated;
+      sendData(rc, matchId, OP.ROLL_DICE, { type: "rollDice" });
+      const after = await waitForState(c1, (s) => s.lastUpdated > t0, 8000);
+      const dr = dataMessages(c1, OP.DICE_RESULT).pop();
+      if (expected > dr.value) {
+        // Ordinary decrementing roll.
+        expected -= dr.value;
+        if (after.bomb.counterValue !== expected) trackOk = false;
+        if (after.bomb.currentHolderUserId !== armedHolder) holderFrozen = false;
+        if (after.bomb.isActive !== true) stayedActive = false;
+        if (!after.players.every((p) => p.isAlive)) noElimination = false;
+      } else {
+        // expected <= value: this roll lands the counter on 0 -> detonation (1.6).
+        detonated = true;
+        boomState = after;
+      }
+      await sleep(250); // settle the trailing duplicate broadcast before the next baseline
     }
-    // Let the last roll's trailing broadcast settle on both sockets, then read each socket's
-    // latest state directly — a race-free way to confirm both agree at the 0 floor.
+    A.check("counter tracked the exact per-roll decrement until the detonation", trackOk);
+    A.check("holder stayed frozen across all decrements (no transfer before 1.7)", holderFrozen);
+    A.check("bomb stayed active on every pre-detonation roll", stayedActive);
+    A.check("nobody was eliminated before the counter ran out", noElimination);
+    A.check("the countdown ended in a detonation (1.6)", detonated);
+    const boom = dataMessages(c1, OP.BOMB_EXPLODED).pop();
+    A.check("bombExploded (opcode 2) received", !!boom && boom.type === "bombExploded");
+    A.check("payload eliminates the holder", !!boom && boom.eliminatedPlayerIds.includes(armedHolder));
+    A.check("post-explosion: bomb inactive, holder cleared, counter 0",
+      !!boomState && boomState.bomb.isActive === false &&
+      boomState.bomb.currentHolderUserId === null && boomState.bomb.counterValue === 0);
+    A.check("post-explosion: the holder is eliminated",
+      !!boomState && playerOf(boomState, armedHolder).isAlive === false);
+    // Both sockets converge on the exploded state.
     await sleep(400);
-    const s1 = latest(c1).bomb, s2 = latest(c2).bomb;
-    A.check("counter tracked the exact decrement on every roll", trackOk);
-    A.check("counter reached the 0 floor within the run", reachedZero);
-    A.check("counter clamped at 0 (never observed negative)", trackOk && reachedZero);
-    A.check("holder stayed frozen across all decrements (no transfer in 1.5)", holderFrozen);
-    A.check("bomb stayed active all the way down to 0 (no explosion in 1.5)", stayedActive);
-    A.check("nobody was eliminated at 0 (elimination is 1.6)", noElimination);
-    A.check("holder's socket reads counter 0 with the bomb still live", s1.counterValue === 0 && s1.isActive === true);
-    A.check("the other socket agrees: counter 0, bomb still live", s2.counterValue === 0 && s2.isActive === true);
+    const s2 = latest(c2);
+    A.check("the other socket agrees: bomb down and holder eliminated",
+      s2.bomb.isActive === false && playerOf(s2, armedHolder).isAlive === false);
   }
 
   A.group("L2. Authority: an out-of-turn roll decrements nothing");

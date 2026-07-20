@@ -15,13 +15,13 @@ var DICE_MIN_VALUE = 1;
 var DICE_MAX_VALUE = 6;
 // Bomb counter: when the bomb is armed, the server RNG picks a fresh integer in
 // [BOMB_COUNTER_MIN, BOMB_COUNTER_MAX] (inclusive) — the steps remaining before it
-// explodes. Decrement/explosion logic arrives in Features 1.5/1.6.
+// explodes. It decrements 1 per step moved by any player (Feature 1.5, per-step since 1.6).
 var BOMB_COUNTER_MIN = 60;
 var BOMB_COUNTER_MAX = 120;
-// The floor the counter clamps to when steps moved exceed the remaining value. The counter
-// never goes below 0 (GDD §5). Distinct from BOMB_COUNTER_MIN (the *arming* lower bound) —
-// this is the decrement floor. Reaching it is an inert resting state in Feature 1.5; the
-// explosion it eventually triggers arrives in Feature 1.6.
+// The detonation threshold: the instant a per-step decrement lands the counter exactly
+// here, the bomb explodes and the mover's remaining steps are cancelled (GDD §5/§8). The
+// counter never goes below this value. Distinct from BOMB_COUNTER_MIN (the *arming*
+// lower bound).
 var BOMB_COUNTER_FLOOR = 0;
 // The die face that arms the bomb: the first player in a match to roll this value receives
 // it (GDD "first player to roll a 6"). Named separately from DICE_MAX_VALUE because it is a
@@ -183,17 +183,25 @@ function handleReady(state, senderId, logger, dispatcher) {
 function computeDestination(fromTile, roll) {
     return (fromTile + roll) % BOARD_SIZE;
 }
-// Pure: the userId whose turn comes after `currentUserId` in `turnOrder` (index + 1,
-// wrapping to the front). Returns null if the current user is not in the order — the
-// caller then leaves the turn untouched rather than corrupting it. Feature 1.3 rotation
-// is deliberately unfiltered: nothing eliminates, freezes, or must be skipped yet — that
-// alive/frozen/connected-aware logic arrives in Feature 1.8.
-function nextTurnUserId(turnOrder, currentUserId) {
-    var idx = turnOrder.indexOf(currentUserId);
+// Pure: the userId of the next ALIVE player after `currentUserId` in turnOrderUserIds,
+// wrapping and scanning at most one full cycle — so a sole survivor gets their own turn
+// back. Returns null when the current user is absent from the order OR no alive player
+// remains; the caller then leaves the turn untouched rather than corrupting it.
+// Eliminated players are skipped but stay in turnOrderUserIds (the immutable seating is
+// also the 1.6b re-arm tie-breaker); skipping disconnected/frozen players is Feature 1.8.
+function nextTurnUserId(state, currentUserId) {
+    var order = state.turnOrderUserIds;
+    var idx = order.indexOf(currentUserId);
     if (idx < 0) {
         return null;
     }
-    return turnOrder[(idx + 1) % turnOrder.length];
+    for (var offset = 1; offset <= order.length; offset++) {
+        var candidate = findPlayer(state, order[(idx + offset) % order.length]);
+        if (candidate !== null && candidate.isAlive) {
+            return candidate.userId;
+        }
+    }
+    return null;
 }
 // Server-authoritative die. Impure (RNG) but SDK-free, so unit tests assert its range
 // over many samples. Client-sent dice values are never trusted — only this result is used.
@@ -211,14 +219,42 @@ function broadcastDiceResult(dispatcher, playerId, value) {
 function rollBombCounter() {
     return Math.floor(Math.random() * (BOMB_COUNTER_MAX - BOMB_COUNTER_MIN + 1)) + BOMB_COUNTER_MIN;
 }
-// --- Bomb counter decrement (Feature 1.5) ------------------------------------
-// Pure: the bomb counter after moving `steps` tiles, clamped so it never drops below
-// BOMB_COUNTER_FLOOR (0) — GDD §5 "the counter never goes below 0". Bulk-by-steps is
-// observationally identical to decrementing one-per-step here because Feature 1.5 has no
-// mid-move explosion or transfer to interrupt the move; that per-step halting arrives in 1.6.
-function decrementBombCounter(counter, steps) {
-    var next = counter - steps;
-    return next < BOMB_COUNTER_FLOOR ? BOMB_COUNTER_FLOOR : next;
+// --- Bomb explosion & elimination (Feature 1.6) -------------------------------
+// Resolve a detonation: eliminate every alive player standing on the holder's tile (the
+// holder included — GDD §10 multiple elimination) and deactivate the bomb. Deterministic
+// given the state, so the mutation is unit-tested exactly; the trigger (a per-step
+// decrement landing on BOMB_COUNTER_FLOOR) lives in the caller. Returns the explosion
+// facts for the bombExploded (opcode 2) broadcast, or null when no valid holder exists
+// (corrupt state — the caller logs and continues without an explosion). The bomb returns
+// via the next rolled 6 (the 1.4 arming rule re-opens); win/draw resolution is Feature 1.9.
+function explodeBomb(state) {
+    var holderId = state.bomb.currentHolderUserId;
+    var holder = holderId === null ? null : findPlayer(state, holderId);
+    if (holder === null) {
+        return null;
+    }
+    var explosionTile = holder.currentTile;
+    var eliminatedPlayerIds = [];
+    for (var i = 0; i < state.players.length; i++) {
+        var p = state.players[i];
+        if (p.isAlive && p.currentTile === explosionTile) {
+            p.isAlive = false;
+            eliminatedPlayerIds.push(p.userId);
+        }
+    }
+    holder.hasBomb = false;
+    state.bomb.currentHolderUserId = null;
+    state.bomb.isActive = false;
+    return { explosionTile: explosionTile, eliminatedPlayerIds: eliminatedPlayerIds };
+}
+// Outbound opcode 2. Carries the tile the bomb detonated on and everyone it eliminated;
+// the resulting authoritative state is delivered by the matchState (1) that follows.
+function broadcastBombExploded(dispatcher, explosion) {
+    dispatcher.broadcastMessage(OP_BOMB_EXPLODED, JSON.stringify({
+        type: "bombExploded",
+        explosionTile: explosion.explosionTile,
+        eliminatedPlayerIds: explosion.eliminatedPlayerIds,
+    }));
 }
 // Arm the bomb to `holderUserId` with an explicit `counterValue` — deterministic given its
 // inputs (the RNG lives in rollBombCounter) so the mutation can be unit-tested exactly. Sets
@@ -234,22 +270,29 @@ function armBomb(state, holderUserId, counterValue) {
     state.bomb.counterValue = counterValue;
     state.bomb.isActive = true;
 }
-// Inbound opcode 10. The current-turn player rolls a server die (1–6) and moves that many
-// tiles clockwise (wrapping). Feature 1.4 arms the bomb: the first 6 rolled in the match hands
-// it to the roller (fresh 60–120 counter). Feature 1.5 decrements the counter by the tiles
-// moved, clamped at 0, on any roll while the bomb is already active — regardless of whether the
-// roller holds it. The arming roll itself does NOT decrement (the counter is set fresh that
-// turn), so the decrement is gated on the bomb being active BEFORE this roll (`wasActive`).
-// Transfer, explosion, and mid-move halting stay deferred to Features 1.6–1.7. Any client
-// payload is ignored; the server trusts only its own RNG and the sender identity. All rejections
-// return with no mutation and no broadcast, so the last authoritative matchState is unchanged.
+// Inbound opcode 10. The current-turn player rolls a server die (1–6) and walks that many
+// tiles clockwise ONE STEP AT A TIME (Feature 1.6 — GDD §8). Per step: advance the tile,
+// then — if the bomb was active before this roll — decrement the counter by 1; the instant
+// it lands exactly on BOMB_COUNTER_FLOOR the bomb detonates at the HOLDER's tile (not
+// necessarily the mover's), every alive player on that tile is eliminated, and the mover's
+// remaining steps are cancelled. Per-step bomb transfer slots into this loop in Feature 1.7.
 //
-// Ordering is crash-safe on purpose: every STATE mutation (move + turn advance) is committed
-// BEFORE any broadcast, so a dispatcher error mid-handler still leaves a fully-progressed,
-// consistent state — the roller can never move or take a turn twice on a retried tick.
-// Broadcasts then follow the documented order: diceResult (4) -> matchState (1) ->
-// turnChanged (3) -> matchState (1). Turn advancement is minimal (next id in
-// turnOrderUserIds); skipping disconnected/dead/frozen players is deferred to Feature 1.8.
+// Feature 1.4 arming doubles as the RE-ARM rule (user ruling 2026-07-20): the first 6 rolled
+// while no bomb was active at roll time arms it to the roller (fresh 60–120 counter) AFTER
+// the walk, so the arming move neither decrements nor detonates the counter it sets
+// (`wasActive` gates both). After an explosion the same rule re-opens — the bomb returns via
+// the NEXT rolled 6. A 6 that triggers an explosion does NOT re-arm on the same roll (a bomb
+// existed when it was thrown). Win/draw on 0–1 survivors is Feature 1.9; until then the
+// match stays in "playing" (documented interim). Any client payload is ignored; the server
+// trusts only its own RNG and the sender identity. All rejections return with no mutation
+// and no broadcast, so the last authoritative matchState is unchanged.
+//
+// Ordering is crash-safe on purpose: every STATE mutation (walk + explosion + arm + turn
+// advance) is committed BEFORE any broadcast, so a dispatcher error mid-handler still leaves
+// a fully-progressed, consistent state — the roller can never move, detonate, or take a turn
+// twice on a retried tick. Broadcast order: diceResult (4) -> [bombExploded (2) if it
+// detonated] -> matchState (1) -> turnChanged (3) -> matchState (1). Turn advancement skips
+// eliminated players (nextTurnUserId); disconnected/frozen skipping is Feature 1.8.
 function handleRollDice(state, senderId, logger, dispatcher) {
     if (state.phase !== "playing") {
         return; // AR2 — rolls are only valid mid-match
@@ -259,45 +302,61 @@ function handleRollDice(state, senderId, logger, dispatcher) {
     }
     var player = findPlayer(state, senderId);
     if (!player || !player.isAlive) {
-        return; // AR3 — eliminated players cannot roll (defence-in-depth; nothing eliminates in 1.3)
+        return; // AR3 — eliminated players cannot roll
     }
-    // --- Commit all state changes first: move, (maybe) arm the bomb, decrement, advance turn. ---
-    // Snapshot whether the bomb was live BEFORE this roll: the arming roll must not decrement the
-    // counter it just set fresh, so the Feature 1.5 decrement below is gated on this, not on the
-    // post-arm state.
+    // --- Commit all state changes first: walk step by step, resolve any detonation, ---
+    // --- (maybe) arm the bomb, advance the turn. ---
     var wasActive = state.bomb.isActive;
     var value = rollDie();
-    player.currentTile = computeDestination(player.currentTile, value);
-    // Feature 1.4 — the first 6 rolled while no bomb exists arms it to this roller. The guard
-    // (!isActive) means "no bomb armed yet this match": the only mid-match state with an inactive
-    // bomb is this pre-bomb window (rolls are rejected once phase === "ended"). A later 6 rolled
-    // once the bomb is live does NOT re-arm. The armed bomb rides the existing matchState (1)
-    // broadcast below — no extra opcode.
-    if (!state.bomb.isActive && value === BOMB_ARM_ROLL) {
+    var explosion = null;
+    var stepsTaken = 0;
+    for (var step = 0; step < value; step++) {
+        player.currentTile = computeDestination(player.currentTile, 1);
+        stepsTaken++;
+        // (Feature 1.7 inserts the per-step bomb-transfer check here.)
+        // The > FLOOR guard keeps the counter from ever going below 0, even from a state a
+        // future bug might corrupt — an active bomb never rests at 0 through this handler.
+        if (wasActive && state.bomb.counterValue > BOMB_COUNTER_FLOOR) {
+            state.bomb.counterValue = state.bomb.counterValue - 1;
+            if (state.bomb.counterValue === BOMB_COUNTER_FLOOR) {
+                explosion = explodeBomb(state);
+                if (explosion === null) {
+                    logger.warn("bomb_realtime_match: counter hit 0 with no valid holder; no explosion resolved");
+                }
+                break; // remaining steps are cancelled either way
+            }
+        }
+    }
+    // Feature 1.4 arming — and, post-explosion, the 1.6 re-arm (same rule; user ruling): the
+    // first 6 rolled while no bomb was active AT ROLL TIME arms a fresh bomb to this roller.
+    // Gating on the pre-roll snapshot (not the live isActive) also stops a 6 whose own steps
+    // just detonated the previous bomb from instantly re-arming to the mover.
+    if (!wasActive && value === BOMB_ARM_ROLL) {
         armBomb(state, senderId, rollBombCounter());
         logger.info("bomb_realtime_match: bomb armed to " + senderId + " with counter " + state.bomb.counterValue);
     }
-    // Feature 1.5 — decrement the shared counter by the tiles moved (clamped at 0) whenever the
-    // bomb was already active, no matter who rolled. Skipped on the arming roll (wasActive false)
-    // so a fresh 60–120 counter is not immediately eaten by the 6 that armed it. Reaching 0 is an
-    // inert resting state here; the explosion it triggers is Feature 1.6.
-    if (wasActive) {
-        state.bomb.counterValue = decrementBombCounter(state.bomb.counterValue, value);
-    }
-    var nextTurn = nextTurnUserId(state.turnOrderUserIds, senderId);
+    var nextTurn = nextTurnUserId(state, senderId);
     if (nextTurn !== null) {
         state.currentTurnUserId = nextTurn;
     }
     else {
-        // The current roller is somehow absent from turnOrderUserIds — impossible in a
-        // normally-started match. Guard so a corrupt order leaves the turn unchanged rather
-        // than nulling it (which would strand the match).
-        logger.warn("bomb_realtime_match: roller " + senderId + " not in turn order; turn left unchanged");
+        // Either the roller is absent from a corrupt turnOrderUserIds, or nobody is left alive
+        // (total wipe — resolved as a draw in Feature 1.9). Leave the turn unchanged rather
+        // than nulling it; dead/absent turn holders can never roll, so no progress is faked.
+        logger.warn("bomb_realtime_match: no eligible next turn after " + senderId + "; turn left unchanged");
     }
     state.lastUpdated = Date.now();
+    if (explosion !== null) {
+        logger.info("bomb_realtime_match: bomb exploded on tile " + explosion.explosionTile +
+            " eliminating [" + explosion.eliminatedPlayerIds.join(", ") + "]; " +
+            (value - stepsTaken) + " step(s) cancelled");
+    }
     logger.info("bomb_realtime_match: player " + senderId + " rolled " + value + " -> tile " + player.currentTile);
     // --- Broadcasts (best-effort; the state above is already committed & consistent). ---
     broadcastDiceResult(dispatcher, senderId, value);
+    if (explosion !== null) {
+        broadcastBombExploded(dispatcher, explosion);
+    }
     broadcastMatchState(dispatcher, state);
     if (nextTurn !== null) {
         broadcastTurnChanged(dispatcher, nextTurn);

@@ -805,14 +805,28 @@ group("AA. computeDestination wraps clockwise at BOARD_SIZE");
 }
 
 // --- BB. Pure turn rotation --------------------------------------------------
-group("BB. nextTurnUserId rotates, wraps, and returns null when absent");
+// Updated for 1.6: nextTurnUserId now takes the state (it must read isAlive) and skips
+// eliminated players; the order itself is never mutated.
+group("BB. nextTurnUserId: next ALIVE in order, wraps, skips the dead, null when none");
 {
-  eq("[a,b,c] a -> b", context.nextTurnUserId(["a", "b", "c"], "a"), "b");
-  eq("[a,b,c] b -> c", context.nextTurnUserId(["a", "b", "c"], "b"), "c");
-  eq("[a,b,c] c -> a (wrap)", context.nextTurnUserId(["a", "b", "c"], "c"), "a");
-  eq("[a,b] a -> b", context.nextTurnUserId(["a", "b"], "a"), "b");
-  eq("[a,b] b -> a (wrap)", context.nextTurnUserId(["a", "b"], "b"), "a");
-  eq("absent user -> null", context.nextTurnUserId(["a", "b"], "zzz"), null);
+  // Minimal states: nextTurnUserId reads only turnOrderUserIds + players[].userId/isAlive.
+  const st = (order, dead) => ({
+    turnOrderUserIds: order,
+    players: order.map((u) => ({ userId: u, isAlive: !(dead || []).includes(u) })),
+  });
+  eq("[a,b,c] a -> b", context.nextTurnUserId(st(["a", "b", "c"]), "a"), "b");
+  eq("[a,b,c] b -> c", context.nextTurnUserId(st(["a", "b", "c"]), "b"), "c");
+  eq("[a,b,c] c -> a (wrap)", context.nextTurnUserId(st(["a", "b", "c"]), "c"), "a");
+  eq("[a,b] a -> b", context.nextTurnUserId(st(["a", "b"]), "a"), "b");
+  eq("[a,b] b -> a (wrap)", context.nextTurnUserId(st(["a", "b"]), "b"), "a");
+  eq("absent user -> null", context.nextTurnUserId(st(["a", "b"]), "zzz"), null);
+  eq("[a,b†,c] a -> c (skips dead b)", context.nextTurnUserId(st(["a", "b", "c"], ["b"]), "a"), "c");
+  eq("[a,b†,c] c -> a (wraps over dead b)", context.nextTurnUserId(st(["a", "b", "c"], ["b"]), "c"), "a");
+  eq("[a,b†,c†] a -> a (sole survivor gets their own turn back)",
+    context.nextTurnUserId(st(["a", "b", "c"], ["b", "c"]), "a"), "a");
+  eq("[a†,b] a -> b (a dead current player still finds a successor)",
+    context.nextTurnUserId(st(["a", "b"], ["a"]), "a"), "b");
+  eq("[a†,b†] nobody alive -> null", context.nextTurnUserId(st(["a", "b"], ["a", "b"]), "a"), null);
 }
 
 // --- CC. rollDie range (statistical) ----------------------------------------
@@ -1126,29 +1140,35 @@ group("QQ. armBomb sets holder + bomb fields exactly, given an explicit counter"
   eq("armBomb on unknown holder leaves state unchanged", snap(s2), before);
 }
 
-// --- RR. First 6 arms the bomb through the real handler (property test) ------
-group("RR. First 6 rolled arms the bomb to that roller; never re-arms afterwards");
+// --- RR. Full bomb lifecycle through the real handler (property test) ---------
+// Updated for 1.6: the run no longer stops at "saw a post-arm 6" — it tracks the armed
+// counter roll by roll until the detonation, then verifies the explosion resolved exactly.
+group("RR. First 6 arms; counter falls per roll; the run ends in a correct detonation");
 {
   let s = startedMatch(["u1", "u2"]);
   check("bomb starts inert", !s.bomb.isActive && s.bomb.currentHolderUserId === null && s.bomb.counterValue === 0);
   check("no player holds a bomb at start", s.players.every((p) => p.hasBomb === false));
 
-  const N = 400; // P(no 6 in 400 rolls) = (5/6)^400 ~ 1e-32
+  const N = 400; // P(no 6 in 400 rolls) ~ 1e-32; once armed, <=120 further rolls must detonate
   let armedAtRoll = -1, armedHolder = null, armedCounter = -1;
-  let expectedCounter = -1; // Feature 1.5: the armed counter, decremented as later rolls move.
-  let sawPostArmSix = false;
+  let expectedCounter = -1;
+  let exploded = false;
   let invariantOk = true;
+  let explosionOk = true;
 
-  for (let k = 0; k < N; k++) {
+  for (let k = 0; k < N && !exploded; k++) {
     const roller = s.currentTurnUserId;
     const wasActive = s.bomb.isActive;
+    const preHolder = s.bomb.currentHolderUserId;
+    const holderTileBefore = wasActive ? playerById(s, preHolder).currentTile : -1;
+    const moverStart = playerById(s, roller).currentTile;
     const disp = makeDispatcher();
     s = applyRoll(s, roller, disp);
     const dr = diceResultPayload(disp);
 
     if (!wasActive) {
       if (dr.value === 6) {
-        // The arming roll — sets a fresh counter and does NOT decrement it (Feature 1.5).
+        // The arming roll — sets a fresh counter and does NOT decrement it.
         armedAtRoll = k;
         armedHolder = roller;
         armedCounter = s.bomb.counterValue;
@@ -1163,51 +1183,79 @@ group("RR. First 6 rolled arms the bomb to that roller; never re-arms afterwards
         if (s.bomb.isActive || s.bomb.currentHolderUserId !== null || s.bomb.counterValue !== 0) invariantOk = false;
         if (s.players.some((p) => p.hasBomb)) invariantOk = false;
       }
-    } else {
-      // Already armed — never re-arm (holder frozen), but Feature 1.5 decrements the counter by
-      // the tiles moved, clamped at 0.
-      expectedCounter = Math.max(0, expectedCounter - dr.value);
+    } else if (expectedCounter > dr.value) {
+      // Ordinary decrementing roll: full distance walked, counter falls by the value,
+      // holder frozen (a post-arm 6 must not re-arm).
+      expectedCounter -= dr.value;
       if (s.bomb.currentHolderUserId !== armedHolder) invariantOk = false;
       if (s.bomb.counterValue !== expectedCounter) invariantOk = false;
       if (s.players.filter((p) => p.hasBomb).length !== 1) invariantOk = false;
-      if (dr.value === 6) sawPostArmSix = true;
+      if (playerById(s, roller).currentTile !== context.computeDestination(moverStart, dr.value)) invariantOk = false;
+    } else {
+      // expectedCounter <= value: this roll detonates on step `expectedCounter` (1.6).
+      exploded = true;
+      const stepsWalked = expectedCounter;
+      const boom = disp.broadcasts.find((b) => b.opcode === 2);
+      const payload = boom ? JSON.parse(boom.data) : null;
+      // The holder may BE the mover (their tile moved with them before detonation).
+      const expectedTile = preHolder === roller
+        ? context.computeDestination(moverStart, stepsWalked)
+        : holderTileBefore;
+      if (!payload || payload.type !== "bombExploded") explosionOk = false;
+      if (payload && payload.explosionTile !== expectedTile) explosionOk = false;
+      if (payload && payload.eliminatedPlayerIds.indexOf(armedHolder) < 0) explosionOk = false;
+      if (s.bomb.isActive !== false || s.bomb.currentHolderUserId !== null || s.bomb.counterValue !== 0) explosionOk = false;
+      if (playerById(s, armedHolder).isAlive !== false) explosionOk = false;
+      if (playerById(s, armedHolder).hasBomb !== false) explosionOk = false;
+      if (playerById(s, roller).currentTile !== context.computeDestination(moverStart, stepsWalked)) explosionOk = false;
     }
-
-    if (armedAtRoll >= 0 && sawPostArmSix) break;
   }
 
   check("bomb was armed within " + N + " rolls", armedAtRoll >= 0);
+  check("the run ended in a detonation", exploded);
   check("every arming / decrement / no-re-arm invariant held on every roll", invariantOk);
-  check("a later 6 after arming did NOT re-arm (holder frozen)", sawPostArmSix, "no post-arm 6 observed in window");
-  check("armed counter in [60,120]", armedCounter >= 60 && armedCounter <= 120, "counter=" + armedCounter);
+  check("the detonation resolved exactly (payload, halt, elimination, deactivation)", explosionOk);
+  check("armed counter was in [60,120]", armedCounter >= 60 && armedCounter <= 120, "counter=" + armedCounter);
 }
 
-// --- SS. Guard: no re-arm once active; a rejected roll never arms -------------
-group("SS. Once armed the bomb never re-arms; a rejected roll never arms (deterministic)");
+// --- SS. Guard: no re-arm while active; the run ends in a detonation -----------
+// Updated for 1.6: the counter no longer rests at 0 — the roll that lands it there
+// detonates the bomb (holder eliminated, bomb deactivated), ending the run.
+group("SS. Armed bomb: holder frozen while active; detonates exactly when the counter runs out");
 {
-  // Pre-arm to a fixed holder/counter, then roll many times. Feature 1.5: the HOLDER is frozen
-  // (never re-arms, even on a 6) while the counter decrements by the tiles moved, clamped at 0,
-  // and the bomb stays active at 0 (explosion is 1.6). 90 rolls guarantee the min-possible sum
-  // (all 1s = 90) exceeds the starting 77, so the 0 floor is reached deterministically.
+  // Pre-arm to a fixed holder/counter, then roll until detonation. While active the holder
+  // never changes (even on a 6). 90 rolls guarantee the min-possible sum (all 1s = 90)
+  // exceeds the starting 77, so the detonation is reached deterministically.
   let s = startedMatch(["u1", "u2"]);
   context.armBomb(s, "u2", 77);
   const HOLD = "u2";
   let expected = 77;
   let guardOk = true;
-  for (let k = 0; k < 90; k++) {
+  let exploded = false;
+  for (let k = 0; k < 90 && !exploded; k++) {
     const roller = s.currentTurnUserId;
     const disp = makeDispatcher();
     s = applyRoll(s, roller, disp);
-    expected = Math.max(0, expected - diceResultPayload(disp).value);
-    if (s.bomb.currentHolderUserId !== HOLD) guardOk = false;
-    if (s.bomb.counterValue !== expected) guardOk = false;
-    if (!s.bomb.isActive) guardOk = false;
-    if (playerById(s, HOLD).hasBomb !== true) guardOk = false;
-    if (s.players.filter((p) => p.hasBomb).length !== 1) guardOk = false;
+    const v = diceResultPayload(disp).value;
+    if (expected > v) {
+      expected -= v;
+      if (s.bomb.currentHolderUserId !== HOLD) guardOk = false;
+      if (s.bomb.counterValue !== expected) guardOk = false;
+      if (!s.bomb.isActive) guardOk = false;
+      if (playerById(s, HOLD).hasBomb !== true) guardOk = false;
+      if (s.players.filter((p) => p.hasBomb).length !== 1) guardOk = false;
+    } else {
+      // This roll detonates (1.6): exactly one opcode-2, holder dead, bomb down.
+      exploded = true;
+      if (disp.broadcasts.filter((b) => b.opcode === 2).length !== 1) guardOk = false;
+      if (s.bomb.isActive !== false || s.bomb.currentHolderUserId !== null) guardOk = false;
+      if (s.bomb.counterValue !== 0) guardOk = false;
+      if (playerById(s, HOLD).isAlive !== false) guardOk = false;
+      if (playerById(s, HOLD).hasBomb !== false) guardOk = false;
+    }
   }
-  check("armed holder frozen + counter decrements to the expected value across 90 rolls (incl. any 6s)", guardOk);
-  check("counter reached the 0 floor and the bomb stayed active (no explosion in 1.5)",
-    s.bomb.counterValue === 0 && s.bomb.isActive === true);
+  check("holder frozen + counter tracked exactly on every pre-detonation roll (incl. any 6s)", guardOk);
+  check("the 77-step countdown ended in a detonation within 90 rolls", exploded);
 
   // A rejected roll (out-of-turn) must not arm the bomb.
   let s2 = startedMatch(["u1", "u2"]);
@@ -1369,17 +1417,53 @@ group("UU. Bomb state is per-match and survives the holder's reconnect");
 // Feature 1.5 — bomb counter decrement (counter falls by the tiles moved, clamped at 0)
 // =============================================================================
 
-// --- VV. Pure decrement helper ----------------------------------------------
-group("VV. decrementBombCounter subtracts steps and clamps at the 0 floor");
+// --- VV. explodeBomb mutation (deterministic) ---------------------------------
+// Updated for 1.6: decrementBombCounter is gone (the per-step walk decrements inline);
+// this slot now unit-tests the explosion resolution exactly.
+group("VV. explodeBomb: eliminates every alive player on the holder's tile; deactivates the bomb");
 {
   eq("BOMB_COUNTER_FLOOR compiled to 0", context.BOMB_COUNTER_FLOOR, 0);
-  eq("100 - 5 -> 95", context.decrementBombCounter(100, 5), 95);
-  eq("120 - 1 -> 119", context.decrementBombCounter(120, 1), 119);
-  eq("90 - 3 -> 87", context.decrementBombCounter(90, 3), 87);
-  eq("60 - 60 -> 0 (lands exactly on the floor)", context.decrementBombCounter(60, 60), 0);
-  eq("3 - 6 -> 0 (clamped, never negative)", context.decrementBombCounter(3, 6), 0);
-  eq("0 - 4 -> 0 (already at the floor)", context.decrementBombCounter(0, 4), 0);
-  eq("1 - 6 -> 0 (clamped)", context.decrementBombCounter(1, 6), 0);
+
+  // Solo holder on their tile: only the holder dies.
+  {
+    let s = startedMatch(["u1", "u2"]); // spawns 0 and 10 — never co-tiled
+    context.armBomb(s, "u2", 1);
+    s.bomb.counterValue = 0; // simulate the caller's final per-step decrement
+    const holderTile = playerById(s, "u2").currentTile;
+    const r = context.explodeBomb(s);
+    eq("returns the holder's tile", r.explosionTile, holderTile);
+    eq("eliminates exactly the holder", r.eliminatedPlayerIds, ["u2"]);
+    eq("holder isAlive false", playerById(s, "u2").isAlive, false);
+    eq("holder hasBomb cleared", playerById(s, "u2").hasBomb, false);
+    eq("the other player is untouched", playerById(s, "u1").isAlive, true);
+    eq("bomb fully deactivated", s.bomb, { currentHolderUserId: null, counterValue: 0, isActive: false });
+  }
+
+  // Everyone alive on the tile dies; an already-dead co-tiled player is not re-eliminated.
+  {
+    let s = startedMatch(["a", "b", "c", "d"]);
+    context.armBomb(s, "a", 1);
+    s.bomb.counterValue = 0;
+    playerById(s, "b").currentTile = playerById(s, "a").currentTile; // alive, co-tiled -> dies
+    playerById(s, "c").currentTile = playerById(s, "a").currentTile; // dead, co-tiled -> ignored
+    playerById(s, "c").isAlive = false;
+    const r = context.explodeBomb(s);
+    eq("eliminates the holder and the alive co-tiled player only",
+      r.eliminatedPlayerIds.slice().sort(), ["a", "b"]);
+    eq("the already-dead player is not re-listed", r.eliminatedPlayerIds.indexOf("c"), -1);
+    eq("a player on a different tile is unaffected", playerById(s, "d").isAlive, true);
+  }
+
+  // Corrupt states: no holder / unknown holder -> null, nothing mutated.
+  {
+    let s = startedMatch(["u1", "u2"]);
+    const before = snap(s);
+    eq("no holder -> null", context.explodeBomb(s), null);
+    eq("no holder -> state untouched", snap(s), before);
+    s.bomb.currentHolderUserId = "ghost";
+    s.bomb.isActive = true;
+    eq("unknown holder -> null", context.explodeBomb(s), null);
+  }
 }
 
 // --- WW. Active bomb decrements by the tiles moved, for ANY mover -------------
@@ -1418,23 +1502,37 @@ group("WW. An active bomb decrements by the tiles moved; the mover need not be t
   }
 }
 
-// --- XX. Clamp at 0: steps exceed the counter --------------------------------
-group("XX. Counter clamps at 0 when the roll exceeds it; no explosion/halt/elimination in 1.5");
+// --- XX. Detonation through the real handler: mid-move halt --------------------
+// Updated for 1.6: a roll exceeding the counter no longer clamps-and-continues — it
+// detonates the bomb the instant the counter lands on 0 and cancels the remaining steps.
+group("XX. A roll exceeding the counter detonates mid-move: halt, elimination, opcode 2");
 {
   let s = startedMatch(["u1", "u2"]);
   const roller = s.currentTurnUserId;
+  const other = otherPlayer(s, roller);
   const start = playerById(s, roller).currentTile;
-  context.armBomb(s, roller, 3); // only 3 remain; roller holds it
+  context.armBomb(s, roller, 3); // only 3 remain; the roller holds it
   const disp = makeDispatcher();
   withRandom([], 0.9, () => { s = applyRoll(s, roller, disp); }); // forced die 6 (> 3)
   eq("forced die value 6", diceResultPayload(disp).value, 6);
-  eq("counter clamped to 0 (never negative)", s.bomb.counterValue, 0);
-  eq("bomb still active at 0 (explosion is deferred to 1.6)", s.bomb.isActive, true);
-  eq("holder still holds the bomb (no elimination in 1.5)", playerById(s, roller).hasBomb, true);
-  eq("nobody eliminated", s.players.every((p) => p.isAlive), true);
-  eq("roller still moved the FULL 6 tiles (movement is not halted in 1.5)",
-    playerById(s, roller).currentTile, context.computeDestination(start, 6));
-  eq("a rolled 6 while already active did NOT re-arm", s.bomb.currentHolderUserId, roller);
+  eq("mover halted after exactly 3 steps (remaining 3 cancelled)",
+    playerById(s, roller).currentTile, context.computeDestination(start, 3));
+  eq("counter rests at 0", s.bomb.counterValue, 0);
+  eq("bomb deactivated", s.bomb.isActive, false);
+  eq("holder cleared", s.bomb.currentHolderUserId, null);
+  eq("the holder was eliminated", playerById(s, roller).isAlive, false);
+  eq("holder's hasBomb cleared", playerById(s, roller).hasBomb, false);
+  eq("the other player survived", playerById(s, other).isAlive, true);
+  const boom = disp.broadcasts.find((b) => b.opcode === 2);
+  check("bombExploded (opcode 2) broadcast present", !!boom);
+  const payload = boom ? JSON.parse(boom.data) : null;
+  eq("payload type bombExploded", payload && payload.type, "bombExploded");
+  eq("payload explosionTile = the tile the holder halted on", payload && payload.explosionTile,
+    context.computeDestination(start, 3));
+  eq("payload eliminated = [holder]", payload && payload.eliminatedPlayerIds, [roller]);
+  eq("broadcast sequence is 4,2,1,3,1", broadcastOpcodes(disp), [4, 2, 1, 3, 1]);
+  eq("turn advanced to the survivor", s.currentTurnUserId, other);
+  eq("the detonating 6 did NOT re-arm on the same roll", s.bomb.isActive, false);
 }
 
 // --- YY. Arming roll does not decrement; the next roll does -------------------
@@ -1523,6 +1621,179 @@ group("ZZ. Decrement is once-per-turn, committed before broadcasts, and cumulati
     eq("bomb remained active throughout", s.bomb.isActive, true);
     eq("holder unchanged across the run (no transfer in 1.5)", s.bomb.currentHolderUserId, first);
   }
+}
+
+// =============================================================================
+// Feature 1.6 — bomb explosion & elimination (per-step detonation, dead-skip turns)
+// =============================================================================
+
+// --- AAA. Boundary: roll exactly equal to the counter --------------------------
+group("AAA. A roll exactly equal to the counter walks the full distance, then detonates");
+{
+  let s = startedMatch(["u1", "u2"]);
+  const roller = s.currentTurnUserId;
+  const other = otherPlayer(s, roller);
+  const start = playerById(s, roller).currentTile;
+  context.armBomb(s, roller, 4);
+  const disp = makeDispatcher();
+  withRandom([], 0.5, () => { s = applyRoll(s, roller, disp); }); // forced die 4 (== counter)
+  eq("forced die value 4", diceResultPayload(disp).value, 4);
+  eq("mover walked the FULL 4 tiles (no steps cancelled)",
+    playerById(s, roller).currentTile, context.computeDestination(start, 4));
+  eq("bomb detonated on the final step", s.bomb.isActive, false);
+  eq("holder eliminated", playerById(s, roller).isAlive, false);
+  eq("the survivor gets the turn", s.currentTurnUserId, other);
+}
+
+// --- BBB. Mover != holder: remote detonation halts the mover -------------------
+group("BBB. A non-holder's roll detonates the static holder; the mover halts and survives");
+{
+  let s = startedMatch(["u1", "u2"]);
+  const roller = s.currentTurnUserId;
+  const holder = otherPlayer(s, roller);
+  const rollerStart = playerById(s, roller).currentTile;
+  const holderTile = playerById(s, holder).currentTile;
+  context.armBomb(s, holder, 2); // 2 steps remain; the OTHER (non-moving) player holds it
+  const disp = makeDispatcher();
+  withRandom([], 0.9, () => { s = applyRoll(s, roller, disp); }); // forced die 6 (> 2)
+  eq("mover halted after exactly 2 steps", playerById(s, roller).currentTile,
+    context.computeDestination(rollerStart, 2));
+  eq("mover survives (not on the holder's tile)", playerById(s, roller).isAlive, true);
+  eq("the static holder was eliminated", playerById(s, holder).isAlive, false);
+  const payload = JSON.parse(disp.broadcasts.find((b) => b.opcode === 2).data);
+  eq("explosionTile is the HOLDER's tile, not the mover's", payload.explosionTile, holderTile);
+  eq("eliminated = [holder]", payload.eliminatedPlayerIds, [holder]);
+  eq("the mover's detonating 6 did not re-arm (bomb stays down)", s.bomb.isActive, false);
+  // 2-player match: the roller is now the sole survivor — the rotation hands the turn back.
+  eq("sole survivor gets their own turn back", s.currentTurnUserId, roller);
+  const disp2 = makeDispatcher();
+  withRandom([], 0.0, () => { s = applyRoll(s, roller, disp2); }); // die 1
+  eq("sole survivor's next roll still executes (match not stalled)",
+    disp2.broadcasts.filter((b) => b.opcode === 4).length, 1);
+}
+
+// --- CCC. Mover reaches the holder's tile on the fatal step: both die ----------
+group("CCC. Detonation on the step the mover lands on the holder's tile eliminates both");
+{
+  let s = startedMatch(["u1", "u2"]);
+  const roller = s.currentTurnUserId;
+  const holder = otherPlayer(s, roller);
+  const holderTile = playerById(s, holder).currentTile;
+  // Mover 2 tiles behind the holder + 2 steps left on the counter: step 2 lands the mover
+  // ON the holder's tile exactly as the counter hits 0.
+  playerById(s, roller).currentTile = (holderTile + 40 - 2) % 40;
+  context.armBomb(s, holder, 2);
+  const disp = makeDispatcher();
+  withRandom([], 0.7, () => { s = applyRoll(s, roller, disp); }); // forced die 5 (> 2)
+  eq("mover halted on the holder's tile", playerById(s, roller).currentTile, holderTile);
+  eq("both players eliminated", s.players.filter((p) => !p.isAlive).length, 2);
+  const payload = JSON.parse(disp.broadcasts.find((b) => b.opcode === 2).data);
+  eq("eliminated contains both players", payload.eliminatedPlayerIds.slice().sort(),
+    [roller, holder].sort());
+  // Total wipe (0 alive): no eligible next turn — no turnChanged, turn left unchanged.
+  eq("broadcast sequence is 4,2,1 (no turnChanged on a total wipe)", broadcastOpcodes(disp), [4, 2, 1]);
+  eq("turn left unchanged (draw resolution is Feature 1.9)", s.currentTurnUserId, roller);
+  // Nobody can roll any more; the state is inert but the match must not crash.
+  const before = snap(s);
+  const disp2 = makeDispatcher();
+  const r = loop(s, [rollMsg(roller), rollMsg(holder)], 2, disp2);
+  check("post-wipe rolls are handled without crashing", r !== null);
+  eq("post-wipe state unchanged (dead rollers rejected)", snap(r.state), before);
+  eq("post-wipe: no broadcasts", disp2.broadcasts.length, 0);
+}
+
+// --- DDD. Rotation skips eliminated players; the order is immutable ------------
+group("DDD. Turn rotation skips eliminated players (3 players); turnOrder unchanged");
+{
+  let s = startedMatch(["u1", "u2", "u3"]);
+  const order = s.turnOrderUserIds.slice();
+  const cur = s.currentTurnUserId;
+  const skipped = order[(order.indexOf(cur) + 1) % 3];
+  const expected = order[(order.indexOf(cur) + 2) % 3];
+  playerById(s, skipped).isAlive = false; // a prior elimination
+  const disp = makeDispatcher();
+  s = applyRoll(s, cur, disp);
+  eq("the dead player's turn was skipped", s.currentTurnUserId, expected);
+  eq("turnOrderUserIds unchanged (immutable seating)", s.turnOrderUserIds, order);
+  // The dead player trying to roll out of nowhere stays rejected.
+  const before = snap(s);
+  const disp2 = makeDispatcher();
+  const r = loop(s, [rollMsg(skipped)], 2, disp2);
+  eq("the dead player's own roll is rejected (state unchanged)", snap(r.state), before);
+  eq("no broadcasts for the dead player's roll", disp2.broadcasts.length, 0);
+}
+
+// --- EEE. Re-arm rule: the NEXT 6 after an explosion arms a fresh bomb ---------
+group("EEE. After an explosion the next rolled 6 arms a fresh bomb (the standing re-arm rule)");
+{
+  let s = startedMatch(["u1", "u2", "u3"]);
+  const cur = s.currentTurnUserId;
+  const holder = s.turnOrderUserIds[(s.turnOrderUserIds.indexOf(cur) + 1) % 3];
+  context.armBomb(s, holder, 1); // one step left — the next roll detonates immediately
+  withRandom([], 0.4, () => { s = applyRoll(s, cur, makeDispatcher()); }); // die 3 -> detonates on step 1
+  eq("holder eliminated by the detonation", playerById(s, holder).isAlive, false);
+  eq("bomb down after the explosion", s.bomb.isActive, false);
+  eq("two survivors remain", s.players.filter((p) => p.isAlive).length, 2);
+
+  // The next roll is a forced 6: no bomb was active at roll time, so the 1.4 path re-arms.
+  const roller2 = s.currentTurnUserId;
+  const disp2 = makeDispatcher();
+  withRandom([0.9, 0.5], 0.9, () => { s = applyRoll(s, roller2, disp2); }); // die 6, counter 90
+  eq("the next 6 re-armed the bomb (the standing re-arm rule)", s.bomb.isActive, true);
+  eq("the new holder is that roller", s.bomb.currentHolderUserId, roller2);
+  eq("fresh counter (forced 90), untouched by its own arming move", s.bomb.counterValue, 90);
+  eq("exactly one holder flagged", s.players.filter((p) => p.hasBomb).length, 1);
+}
+
+// --- FFF. Crash-safety: a broadcast failure never loses an explosion -----------
+group("FFF. Explosion commits before broadcasts; a dispatcher failure cannot double-detonate");
+{
+  let s = startedMatch(["u1", "u2"]);
+  const roller = s.currentTurnUserId;
+  const other = otherPlayer(s, roller);
+  context.armBomb(s, roller, 2);
+  const throwingDisp = {
+    broadcasts: [], kicked: [],
+    broadcastMessage: () => { throw new Error("broadcast boom"); },
+    broadcastMessageDeferred: () => {},
+    matchKick: () => {}, matchLabelUpdate: () => {},
+  };
+  let threw = false, r = null;
+  withRandom([], 0.9, () => { // forced die 6 -> detonates on step 2
+    try { r = HANDLERS.matchLoop(CTX, makeLogger(), NK, throwingDisp, 1, s, [rollMsg(roller)]); }
+    catch (e) { threw = true; }
+  });
+  check("matchLoop swallowed the broadcast error", !threw && r !== null);
+  const st = r.state;
+  eq("explosion committed despite the failure (bomb down)", st.bomb.isActive, false);
+  eq("holder eliminated despite the failure", playerById(st, roller).isAlive, false);
+  eq("turn advanced to the survivor despite the failure", st.currentTurnUserId, other);
+  // Retry next tick: the now-dead roller is rejected; nothing re-detonates or mutates.
+  const before = snap(st);
+  const disp2 = makeDispatcher();
+  const st2 = loop(st, [rollMsg(roller)], 2, disp2).state;
+  eq("retry rejected: state unchanged (no double detonation)", snap(st2), before);
+  eq("retry rejected: no broadcasts", disp2.broadcasts.length, 0);
+}
+
+// --- GGG. An eliminated player who reconnects is still eliminated --------------
+group("GGG. Elimination survives a disconnect -> reconnect round-trip");
+{
+  let s = startedMatch(["u1", "u2", "u3"]);
+  const cur = s.currentTurnUserId;
+  const holder = s.turnOrderUserIds[(s.turnOrderUserIds.indexOf(cur) + 1) % 3];
+  context.armBomb(s, holder, 1);
+  withRandom([], 0.0, () => { s = applyRoll(s, cur, makeDispatcher()); }); // die 1 -> detonates
+  eq("holder eliminated", playerById(s, holder).isAlive, false);
+  s = leave(s, [presence(holder)]);
+  eq("dead player disconnects: slot retained", playerById(s, holder).connected, false);
+  const att = attempt(s, presence(holder, holder + "-new"));
+  eq("dead player's reconnect is accepted", att.accept, true);
+  s = join(s, [presence(holder, holder + "-new")]);
+  eq("reconnected", playerById(s, holder).connected, true);
+  eq("still eliminated after the reconnect", playerById(s, holder).isAlive, false);
+  eq("still no bomb holder", s.bomb.currentHolderUserId, null);
+  eq("hasBomb still cleared", playerById(s, holder).hasBomb, false);
 }
 
 // =============================================================================

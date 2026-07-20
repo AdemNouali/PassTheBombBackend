@@ -24,6 +24,13 @@ interface BombState {
   isActive: boolean;
 }
 
+// The facts of a resolved detonation, carried from explodeBomb to the
+// bombExploded (opcode 2) broadcast.
+interface ExplosionResult {
+  explosionTile: number;
+  eliminatedPlayerIds: string[];
+}
+
 interface MatchState {
   players: PlayerState[];
   bomb: BombState;
@@ -48,13 +55,13 @@ const DICE_MIN_VALUE = 1;
 const DICE_MAX_VALUE = 6;
 // Bomb counter: when the bomb is armed, the server RNG picks a fresh integer in
 // [BOMB_COUNTER_MIN, BOMB_COUNTER_MAX] (inclusive) — the steps remaining before it
-// explodes. Decrement/explosion logic arrives in Features 1.5/1.6.
+// explodes. It decrements 1 per step moved by any player (Feature 1.5, per-step since 1.6).
 const BOMB_COUNTER_MIN = 60;
 const BOMB_COUNTER_MAX = 120;
-// The floor the counter clamps to when steps moved exceed the remaining value. The counter
-// never goes below 0 (GDD §5). Distinct from BOMB_COUNTER_MIN (the *arming* lower bound) —
-// this is the decrement floor. Reaching it is an inert resting state in Feature 1.5; the
-// explosion it eventually triggers arrives in Feature 1.6.
+// The detonation threshold: the instant a per-step decrement lands the counter exactly
+// here, the bomb explodes and the mover's remaining steps are cancelled (GDD §5/§8). The
+// counter never goes below this value. Distinct from BOMB_COUNTER_MIN (the *arming*
+// lower bound).
 const BOMB_COUNTER_FLOOR = 0;
 // The die face that arms the bomb: the first player in a match to roll this value receives
 // it (GDD "first player to roll a 6"). Named separately from DICE_MAX_VALUE because it is a

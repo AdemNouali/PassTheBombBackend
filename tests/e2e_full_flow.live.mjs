@@ -1,7 +1,8 @@
 // E2E FULL-FLOW TEST — one continuous match walking chronologically through every
 // shipped feature: 1.1 create/join/capacity, 1.2 ready/start/turn order, 1.3 dice &
-// movement & auto-advance, 1.4 first-6 arms the bomb, 1.5 counter decrement to the
-// 0 floor (inert), plus mid-game disconnect→reconnect slot retention.
+// movement & auto-advance, 1.4 first-6 arms the bomb, 1.5 per-roll counter decrement,
+// 1.6 detonation & elimination when the counter runs out, plus mid-game
+// disconnect→reconnect slot retention.
 //
 // Unlike the per-feature live tests, this plays a single 4-player match end to end,
 // so it catches cross-feature drift the isolated suites can miss. Run from tests/:
@@ -34,11 +35,9 @@ async function rollOnce(clients, matchId, state) {
     await sleep(40);
   }
   if (value === null) throw new Error("no diceResult for " + roller.label);
-  const newState = await waitForState(
-    roller,
-    (s) => s.lastUpdated > prevUpdated && s.currentTurnUserId !== curId,
-    8000,
-  );
+  // Wait on lastUpdated alone: since 1.6 a detonating roll can hand the turn straight
+  // back to a sole survivor, so "turn changed" is not a safe post-roll signal.
+  const newState = await waitForState(roller, (s) => s.lastUpdated > prevUpdated, 8000);
   await sleep(SETTLE);
   return { roller, rollerId: curId, value, state: newState };
 }
@@ -143,42 +142,69 @@ async function main() {
   A.check("fresh counter in [60,120] (arming roll did not decrement)", freshCounter >= 60 && freshCounter <= 120, "counter " + freshCounter);
   console.log("    (armed after " + rollsUntilSix + " roll(s), holder " + armRoll.roller.label + ", counter " + freshCounter + ")");
 
-  // ---- Feature 1.5: every subsequent roll decrements by the value, any roller, clamp 0 ----
-  A.group("1.5 — counter decrement to floor");
+  // ---- Features 1.5 + 1.6: per-roll decrement until the counter runs out -> DETONATION ----
+  A.group("1.5/1.6 — countdown, then detonation & elimination");
   const holderId = armState.bomb.currentHolderUserId;
-  let expected = freshCounter, decrementExact = true, holderStable = true, sixSeenPostArm = false;
-  let zeroReached = false, guard = 0;
-  while (!zeroReached && guard < 120) {
+  let expected = freshCounter, decrementExact = true, holderStable = true;
+  let detonated = false, boomState = null, guard = 0;
+  while (!detonated && guard < 130) {
     guard++;
     const r = await rollOnce(clients, matchId, cur);
     cur = r.state;
-    if (r.value === 6) sixSeenPostArm = true;
-    expected = Math.max(0, expected - r.value);
-    if (cur.bomb.counterValue !== expected) {
-      decrementExact = false;
-      A.check("decrement mismatch", false, "expected " + expected + " got " + cur.bomb.counterValue + " (rolled " + r.value + ")");
-      expected = cur.bomb.counterValue; // resync so we still finish the run
+    if (expected > r.value) {
+      // Ordinary decrementing roll.
+      expected -= r.value;
+      if (cur.bomb.counterValue !== expected) {
+        decrementExact = false;
+        A.check("decrement mismatch", false, "expected " + expected + " got " + cur.bomb.counterValue + " (rolled " + r.value + ")");
+        expected = cur.bomb.counterValue; // resync so we still finish the run
+      }
+      if (cur.bomb.currentHolderUserId !== holderId) holderStable = false;
+    } else {
+      // expected <= rolled value: this roll lands the counter on 0 -> detonation (1.6).
+      detonated = true;
+      boomState = cur;
     }
-    if (cur.bomb.currentHolderUserId !== holderId) holderStable = false;
-    if (cur.bomb.counterValue === 0) zeroReached = true;
   }
-  A.check("counter reached the 0 floor", zeroReached, "still " + cur.bomb.counterValue + " after " + guard + " rolls");
-  A.check("every decrement was exactly the rolled value (clamped)", decrementExact);
-  A.check("holder never changed post-arm (no transfer in 1.5)", holderStable);
-  if (sixSeenPostArm) A.check("a post-arm 6 did not re-arm/transfer", holderStable && cur.bomb.currentHolderUserId === holderId);
-  else console.log("    (no 6 rolled post-arm this run — no-re-arm covered by suite 1.4)");
+  A.check("every pre-detonation decrement was exactly the rolled value", decrementExact);
+  A.check("holder never changed before the detonation (no transfer until 1.7)", holderStable);
+  A.check("the countdown ended in a detonation (1.6)", detonated,
+    "counter still " + cur.bomb.counterValue + " after " + guard + " rolls");
+  const boom = dataMessages(clients[0], OP.BOMB_EXPLODED).pop();
+  A.check("bombExploded (opcode 2) received", !!boom && boom.type === "bombExploded");
+  A.check("the holder was eliminated", playerOf(boomState, holderId).isAlive === false);
+  A.check("everyone eliminated was standing on the explosion tile", !!boom &&
+    boom.eliminatedPlayerIds.every((id) =>
+      playerOf(boomState, id).currentTile === boom.explosionTile && playerOf(boomState, id).isAlive === false));
+  A.check("bomb fully down (inactive, no holder, counter 0)",
+    boomState.bomb.isActive === false && boomState.bomb.currentHolderUserId === null &&
+    boomState.bomb.counterValue === 0);
+  A.check("match still playing (win/draw is 1.9)", boomState.phase === "playing");
+  const aliveIds = boomState.players.filter((p) => p.isAlive).map((p) => p.userId);
+  A.check("survivors remain in a 4-player game", aliveIds.length >= 1, JSON.stringify(aliveIds));
+  A.check("the turn rests on an alive player (dead players are skipped)",
+    aliveIds.includes(boomState.currentTurnUserId));
+  // The dead holder's roll is silently rejected.
+  {
+    const deadClient = clients.find((c) => c.userId === holderId);
+    const t0 = latestState(clients[0]).lastUpdated;
+    const diceBefore = dataMessages(clients[0], OP.DICE_RESULT).length;
+    sendData(deadClient, matchId, OP.ROLL_DICE, { type: "rollDice" });
+    await sleep(1000);
+    A.check("dead player's roll: no diceResult, no state change",
+      dataMessages(clients[0], OP.DICE_RESULT).length === diceBefore &&
+      latestState(clients[0]).lastUpdated === t0);
+  }
+  // The match carries on: the alive current player still rolls normally.
+  const cont = await rollOnce(clients, matchId, cur); cur = cont.state;
+  A.check("play continues after the explosion (alive roller executes)",
+    cont.value >= 1 && cont.value <= 6);
 
-  // at floor: two more rolls stay 0, active, nobody eliminated, still playing
-  const z1 = await rollOnce(clients, matchId, cur); cur = z1.state;
-  const z2 = await rollOnce(clients, matchId, cur); cur = z2.state;
-  A.check("counter stays 0 at the floor", cur.bomb.counterValue === 0);
-  A.check("bomb still active at 0 (inert resting state)", cur.bomb.isActive === true);
-  A.check("no elimination at 0 (explosion is 1.6)", cur.players.every((p) => p.isAlive === true));
-  A.check("match still playing", cur.phase === "playing");
-
-  // ---- Reconnect: mid-game disconnect retains the slot, tile & bomb survive ----
+  // ---- Reconnect: mid-game disconnect retains the slot, tile & alive-state survive ----
   A.group("reconnect — playing-phase slot retention");
-  const dcClient = clients.find((c) => c.userId !== cur.currentTurnUserId);
+  const dcClient = clients.find((c) =>
+    c.userId !== cur.currentTurnUserId && playerOf(cur, c.userId).isAlive)
+    || clients.find((c) => c.userId !== cur.currentTurnUserId); // rare: only the current player survived
   const dcId = dcClient.userId, dcTok = creds[clients.indexOf(dcClient)].token;
   const preDc = playerOf(cur, dcId);
   dcClient.ws.close();
@@ -198,7 +224,7 @@ async function main() {
   finish();
   function finish() {
     for (const c of clients) { try { c.ws.close(); } catch {} }
-    const failed = A.summary("E2E FULL FLOW (1.1 -> 1.5)");
+    const failed = A.summary("E2E FULL FLOW (1.1 -> 1.6)");
     process.exit(failed ? 1 : 0);
   }
 }
