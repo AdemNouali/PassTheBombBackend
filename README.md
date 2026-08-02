@@ -148,13 +148,28 @@ The moment everyone's been waiting for: **the bomb now actually goes off**.
 
 ---
 
+### Feature 1.6c — Quick Play: Find a Game Automatically ✅ (Done & approved)
+
+Up to now, getting into a game meant one player creating a room and **manually sharing a room code** with everyone else. This feature adds a simpler option: **just ask to play, and the server finds you a game.**
+
+- 🔎 **Ask to play, get matched instantly** — a player can now say *"find me a game"* and the server either **drops them into an existing game that's still waiting for players**, or, if none is open, **creates a fresh one for them** — no code to type or share.
+- 🚪 **Full or started games are skipped** — the server only ever hands out rooms that are **still in the waiting room and have a free seat**; a game already underway is never accidentally joined this way.
+- 🏠 **Room codes still work** — this is purely an *extra, easier* way in. Creating a private room and sharing its code with friends **works exactly as before**, unchanged.
+- 🛡️ **Still fully server-decided** — as always, the server (not the phone) decides which room a player lands in; nothing here weakens the "referee decides" rule.
+
+> In plain words: **jumping into a game with strangers is now one tap** — no more copying and sharing room codes just to get a match going. Playing privately with friends via a shared code is still there for whenever you want it.
+>
+> *Honest note:* very rarely — if two players ask to play within the same split second — each might end up starting their own new game instead of sharing one; this is a known, harmless quirk of how the server keeps track of open games, and any such extra room quietly cleans itself up if nobody joins it.
+
+---
+
 ## 🔍 How we make sure it actually works
 
 We don't just hope it works — we **prove it**, with two kinds of automated testing that re-run every time anything changes:
 
-- 🧪 **Rules checks** — around **450 quick checks** that run the game's rules through every situation we could think of: normal play, awkward timing, people leaving at the worst possible moment, two games running at the same time, dice rolls and movement, handing out the bomb, the countdown ticking down, explosions going off mid-walk (including the nastiest corner cases, like walking onto the holder's tile at the exact moment of the blast), and deliberately "bad" or cheating messages.
-- 🌐 **Real-server play-throughs** — around **175 tests** that **start the actual game server and act like real players** on real connections: joining, readying up, starting a match, rolling and moving, getting the bomb on a rolled six, riding the countdown all the way down to the **explosion**, playing on after a player is eliminated, losing connection and rejoining mid-game, and trying to do things they shouldn't. This includes a **single start-to-finish play-through**: one match of four players that walks through *everything built so far in order*, from creating the room all the way to the bomb going off.
-- ✅ **Everything passes** — over **600 checks in total**, with **zero crashes and zero errors**.
+- 🧪 **Rules checks** — around **450 quick checks** that run the game's rules through every situation we could think of: normal play, awkward timing, people leaving at the worst possible moment, two games running at the same time, dice rolls and movement, handing out the bomb, the countdown ticking down, explosions going off mid-walk (including the nastiest corner cases, like walking onto the holder's tile at the exact moment of the blast), quick-play matchmaking, and deliberately "bad" or cheating messages.
+- 🌐 **Real-server play-throughs** — around **200 tests** that **start the actual game server and act like real players** on real connections: joining, readying up, starting a match, rolling and moving, getting the bomb on a rolled six, riding the countdown all the way down to the **explosion**, playing on after a player is eliminated, losing connection and rejoining mid-game, quick-play find-or-create matching, and trying to do things they shouldn't. This includes a **single start-to-finish play-through**: one match of four players that walks through *everything built so far in order*, from creating the room all the way to the bomb going off.
+- ✅ **Everything passes** — over **650 checks in total**, with **zero crashes and zero errors**.
 - 🔁 **Every feature re-tests the whole game** — from now on, adding a new feature re-runs the **entire history of features from the very first one**, not just the new part. This immediately catches anything a new feature might accidentally change about older behaviour — and it already did: adding the countdown revealed an out-of-date check from the previous feature, which we fixed on the spot.
 - 🔧 **We actively hunt for problems** — during review we **found and fixed several real issues before any player could ever hit them**: a moment where a game could briefly accept more than 4 players, leftover empty rooms, making sure a single bad message can **never** crash a game in progress, and guaranteeing a dice roll **can't be triggered twice or leave the game half-finished** even if the network stumbles mid-move.
 
@@ -174,13 +189,14 @@ Where we are in the overall journey:
 | **1.4 — Getting the bomb into play** | Handing the bomb to the first player to roll a six, with a random countdown | ✅ **Done** |
 | **1.5 — The countdown ticks down** | The countdown falling with every move, stopping neatly at zero | ✅ **Done** |
 | **1.6 — The explosion** | The bomb going off the instant the countdown hits zero, eliminating whoever's holding it — and returning into play on the next rolled six | ✅ **Done** |
+| **1.6c — Quick play** | Ask to play and get matched into an open game automatically, no room code needed | ✅ **Done** |
 | 1.7–1.9 — Passing, turns & winning | Bomb passing between players, turn flow, declaring a winner | ⬜ Planned |
 | **Phase 2 — Power cards** | Freeze, push, pull, add-time, dodge | ⬜ Planned |
 | **Phase 3 — The playable app** | The actual game players see and touch (Unity) | ⬜ Planned |
 | **Phase 4 — Polish** | Art, sound, effects, performance | ⬜ Planned |
 | **Phase 5 — Online & robustness** | Matchmaking, private rooms, reliability | ⬜ Planned |
 
-We're moving through **Stage 1**, building the rock-solid foundation first — the **waiting room**, **starting a match with a fair turn order**, **rolling dice and moving around the board**, **handing out the bomb**, **the countdown ticking down**, and now **the explosion itself** (with the bomb returning into play on the next six) are done. The rest of the "fun stuff" (passing the bomb between players, declaring the winner, cards, visuals) sits on top of this groundwork.
+We're moving through **Stage 1**, building the rock-solid foundation first — the **waiting room**, **starting a match with a fair turn order**, **rolling dice and moving around the board**, **handing out the bomb**, **the countdown ticking down**, **the explosion itself** (with the bomb returning into play on the next six), and now **quick play** (finding an open game automatically) are done. The rest of the "fun stuff" (passing the bomb between players, declaring the winner, cards, visuals) sits on top of this groundwork.
 
 ---
 
