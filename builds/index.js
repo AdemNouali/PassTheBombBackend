@@ -150,6 +150,9 @@ function startMatch(state, logger, dispatcher) {
     state.currentTurnUserId = firstTurn;
     state.phase = "playing";
     state.lastUpdated = Date.now();
+    // Excludes this match from rpcFindOrCreateMatch's "lobby" label search from this
+    // point on — quick-play can only discover matches still accepting players.
+    dispatcher.matchLabelUpdate("playing");
     logger.info("bomb_realtime_match: match started with " + state.players.length + " player(s), first turn " + firstTurn);
     broadcastTurnChanged(dispatcher, firstTurn);
     broadcastMatchState(dispatcher, state);
@@ -369,7 +372,7 @@ var matchInit = function (ctx, logger, nk, params) {
     return {
         state: encodeState(createInitialState()),
         tickRate: TICK_RATE,
-        label: "",
+        label: "lobby",
     };
 };
 var matchJoinAttempt = function (ctx, logger, nk, dispatcher, tick, state, presence, metadata) {
@@ -540,6 +543,37 @@ var rpcCreateMatch = function (ctx, logger, nk, payload) {
     logger.info("bomb_realtime_match: created match " + matchId);
     return JSON.stringify({ matchId: matchId });
 };
+// Quick-play (Feature 1.6c): finds an open bomb_realtime_match (label "lobby",
+// at least one free seat) and returns its id, or creates a new one if none exists.
+// Nakama's match registry (what nk.matchList reads) takes ~1s after nk.matchCreate to
+// make a new match discoverable — measured empirically against 3.22.0. Two callers
+// within that window (or genuinely concurrent, before either has joined) can both see
+// zero matches and each create one — matchJoinAttempt's capacity/phase checks keep this
+// safe, the occasional extra 1-player lobby self-reaps via EMPTY_MATCH_GRACE_TICKS.
+var rpcFindOrCreateMatch = function (ctx, logger, nk, payload) {
+    var matches;
+    try {
+        matches = nk.matchList(10, true, "lobby", 1, MAX_PLAYERS - 1, null);
+    }
+    catch (error) {
+        logger.error("bomb_realtime_match: matchList failed: " + String(error));
+        throw new Error("Failed to search for matches");
+    }
+    if (matches.length > 0) {
+        logger.info("bomb_realtime_match: found open match " + matches[0].matchId);
+        return JSON.stringify({ matchId: matches[0].matchId, created: false });
+    }
+    var matchId;
+    try {
+        matchId = nk.matchCreate("bomb_realtime_match", {});
+    }
+    catch (error) {
+        logger.error("bomb_realtime_match: matchCreate failed: " + String(error));
+        throw new Error("Failed to create match");
+    }
+    logger.info("bomb_realtime_match: created match " + matchId);
+    return JSON.stringify({ matchId: matchId, created: true });
+};
 function rpcHealthcheck(ctx, logger, nk, payload) {
     logger.info("Healthcheck RPC called with payload: " + payload);
     return JSON.stringify({ success: true });
@@ -547,6 +581,7 @@ function rpcHealthcheck(ctx, logger, nk, payload) {
 function InitModule(ctx, logger, nk, initializer) {
     initializer.registerRpc("rpcHealthcheck", rpcHealthcheck);
     initializer.registerRpc("rpcCreateMatch", rpcCreateMatch);
+    initializer.registerRpc("rpcFindOrCreateMatch", rpcFindOrCreateMatch);
     initializer.registerMatch("bomb_realtime_match", {
         matchInit: matchInit,
         matchJoinAttempt: matchJoinAttempt,

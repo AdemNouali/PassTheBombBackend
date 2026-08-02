@@ -6,6 +6,7 @@ function InitModule(
 ) {
     initializer.registerRpc("rpcHealthcheck", rpcHealthcheck);
     initializer.registerRpc("rpcCreateMatch", rpcCreateMatch);
+    initializer.registerRpc("rpcFindOrCreateMatch", rpcFindOrCreateMatch);
 
     initializer.registerMatch("bomb_realtime_match", {
         matchInit,

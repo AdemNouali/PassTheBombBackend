@@ -59,13 +59,15 @@ function makeLogger() {
 function makeDispatcher() {
   const broadcasts = [];
   const kicked = [];
+  const labelUpdates = [];
   return {
     broadcasts,
     kicked,
+    labelUpdates,
     broadcastMessage: (opcode, data) => broadcasts.push({ opcode, data }),
     broadcastMessageDeferred: (opcode, data) => broadcasts.push({ opcode, data, deferred: true }),
     matchKick: (presences) => presences.forEach((p) => kicked.push(p.userId)),
-    matchLabelUpdate: () => {},
+    matchLabelUpdate: (label) => labelUpdates.push(label),
   };
 }
 
@@ -167,11 +169,12 @@ group("A. Registration & matchInit");
   expectedHandlers.forEach((h) => check("handler present: " + h, typeof HANDLERS[h] === "function"));
   check("rpcHealthcheck registered", typeof RPCS["rpcHealthcheck"] === "function");
   check("rpcCreateMatch registered", typeof RPCS["rpcCreateMatch"] === "function");
+  check("rpcFindOrCreateMatch registered", typeof RPCS["rpcFindOrCreateMatch"] === "function");
 
   const res = init();
   eq("matchInit tickRate", res.tickRate, 5);
   eq("tick rate constant is 5", context.TICK_RATE, 5);
-  eq("matchInit label", res.label, "");
+  eq("matchInit label", res.label, "lobby");
   const s = res.state;
   eq("init players empty", s.players, []);
   eq("init phase lobby", s.phase, "lobby");
@@ -526,6 +529,7 @@ group("S. ready sets the flag and broadcasts; partial-ready does NOT start");
   eq("not started yet (still lobby)", s.phase, "lobby");
   eq("no turn assigned yet", s.currentTurnUserId, null);
   eq("no turnChanged broadcast yet", disp.broadcasts.filter((b) => b.opcode === 3).length, 0);
+  eq("no label update yet (still lobby)", disp.labelUpdates, []);
 }
 
 // --- T. all-ready (2/3/4) starts: spawn tiles, random turn order -------------
@@ -559,6 +563,7 @@ group("T. All-ready (2/3/4) -> playing, spawn tiles, random turn order");
       tc && tc.type === "turnChanged" && tc.currentPlayerId === s.currentTurnUserId);
     eq(n + "p: bomb still inactive/empty (deferred to 1.4)", s.bomb,
       { currentHolderUserId: null, counterValue: 0, isActive: false });
+    eq(n + "p: label updated to playing on start", disp.labelUpdates, ["playing"]);
   });
 }
 
