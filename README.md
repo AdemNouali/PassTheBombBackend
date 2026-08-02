@@ -163,14 +163,31 @@ Up to now, getting into a game meant one player creating a room and **manually s
 
 ---
 
+### Feature 1.7 — Passing the Bomb ✅ (Done & approved)
+
+Until now the bomb stayed put on whoever was holding it, no matter who walked past. This feature brings the game's namesake mechanic to life: **the bomb actually passes between players as they move.**
+
+- 🤝 **Walk past someone with the bomb, and it's theirs** — if the player holding the bomb moves and steps onto (or through) another player's tile, the bomb **jumps straight to them**.
+- 🎯 **Walk into the bomb-holder, and it's yours** — the reverse works too: move onto the tile of whoever's currently holding it, and **you're the new holder**.
+- 🔗 **Can chain in a single move** — a big dice roll can cross paths with more than one player in a row; the bomb can **change hands more than once in the same turn** as it's carried past each one.
+- ⚖️ **Fair, predictable tie-break** — on the rare occasion a player lands on a tile where two or more others are already standing, the bomb goes to whoever **joined the match first**. Simple and consistent, every time.
+- 📍 **Checked at every single step** — not just where you finally land: the game checks for a handoff at **each tile you cross**, exactly matching how the countdown and explosions already work step by step.
+- 🛡️ **Still cheat-proof** — passing is a pure side-effect of server-decided movement; nothing about it can be triggered, faked, or blocked from the phone.
+
+> In plain words: **the bomb is finally a hot potato.** Cross paths with another player while it's active, and it changes hands — sometimes more than once in a single roll — with the server deciding every handoff exactly the same way, every time.
+>
+> *Honest note:* the one exception carved out in the design — a future "Skip" power card that lets a player dodge picking up the bomb — isn't built yet (it's part of the power card system, coming in Phase 2), so for now everyone crossing paths with the bomb picks it up.
+
+---
+
 ## 🔍 How we make sure it actually works
 
 We don't just hope it works — we **prove it**, with two kinds of automated testing that re-run every time anything changes:
 
-- 🧪 **Rules checks** — around **450 quick checks** that run the game's rules through every situation we could think of: normal play, awkward timing, people leaving at the worst possible moment, two games running at the same time, dice rolls and movement, handing out the bomb, the countdown ticking down, explosions going off mid-walk (including the nastiest corner cases, like walking onto the holder's tile at the exact moment of the blast), quick-play matchmaking, and deliberately "bad" or cheating messages.
-- 🌐 **Real-server play-throughs** — around **200 tests** that **start the actual game server and act like real players** on real connections: joining, readying up, starting a match, rolling and moving, getting the bomb on a rolled six, riding the countdown all the way down to the **explosion**, playing on after a player is eliminated, losing connection and rejoining mid-game, quick-play find-or-create matching, and trying to do things they shouldn't. This includes a **single start-to-finish play-through**: one match of four players that walks through *everything built so far in order*, from creating the room all the way to the bomb going off.
-- ✅ **Everything passes** — over **650 checks in total**, with **zero crashes and zero errors**.
-- 🔁 **Every feature re-tests the whole game** — from now on, adding a new feature re-runs the **entire history of features from the very first one**, not just the new part. This immediately catches anything a new feature might accidentally change about older behaviour — and it already did: adding the countdown revealed an out-of-date check from the previous feature, which we fixed on the spot.
+- 🧪 **Rules checks** — around **490 quick checks** that run the game's rules through every situation we could think of: normal play, awkward timing, people leaving at the worst possible moment, two games running at the same time, dice rolls and movement, handing out the bomb, the countdown ticking down, explosions going off mid-walk (including the nastiest corner cases, like walking onto the holder's tile at the exact moment of the blast), quick-play matchmaking, the bomb passing between players (including chained handoffs in a single move and the tie-break when several players share a tile), and deliberately "bad" or cheating messages.
+- 🌐 **Real-server play-throughs** — around **220 tests** that **start the actual game server and act like real players** on real connections: joining, readying up, starting a match, rolling and moving, getting the bomb on a rolled six, riding the countdown all the way down to the **explosion**, playing on after a player is eliminated, losing connection and rejoining mid-game, quick-play find-or-create matching, the bomb passing between players on real (unpredictable) dice rolls, and trying to do things they shouldn't. This includes a **single start-to-finish play-through**: one match of four players that walks through *everything built so far in order*, from creating the room all the way to the bomb going off.
+- ✅ **Everything passes** — over **700 checks in total**, with **zero crashes and zero errors**.
+- 🔁 **Every feature re-tests the whole game** — from now on, adding a new feature re-runs the **entire history of features from the very first one**, not just the new part. This immediately catches anything a new feature might accidentally change about older behaviour — and it already did more than once: adding the countdown revealed an out-of-date check from an earlier feature, and adding bomb-passing revealed several older checks that had quietly assumed the bomb-holder could never change — all fixed on the spot rather than papered over.
 - 🔧 **We actively hunt for problems** — during review we **found and fixed several real issues before any player could ever hit them**: a moment where a game could briefly accept more than 4 players, leftover empty rooms, making sure a single bad message can **never** crash a game in progress, and guaranteeing a dice roll **can't be triggered twice or leave the game half-finished** even if the network stumbles mid-move.
 
 These tests stay in the project, so every future change is **automatically re-checked** — nothing we've already built can quietly break.
@@ -190,13 +207,14 @@ Where we are in the overall journey:
 | **1.5 — The countdown ticks down** | The countdown falling with every move, stopping neatly at zero | ✅ **Done** |
 | **1.6 — The explosion** | The bomb going off the instant the countdown hits zero, eliminating whoever's holding it — and returning into play on the next rolled six | ✅ **Done** |
 | **1.6c — Quick play** | Ask to play and get matched into an open game automatically, no room code needed | ✅ **Done** |
-| 1.7–1.9 — Passing, turns & winning | Bomb passing between players, turn flow, declaring a winner | ⬜ Planned |
+| **1.7 — Passing the bomb** | The bomb changes hands as players cross paths while moving | ✅ **Done** |
+| 1.8–1.9 — Turns & winning | Turn flow refinements, declaring a winner | ⬜ Planned |
 | **Phase 2 — Power cards** | Freeze, push, pull, add-time, dodge | ⬜ Planned |
 | **Phase 3 — The playable app** | The actual game players see and touch (Unity) | ⬜ Planned |
 | **Phase 4 — Polish** | Art, sound, effects, performance | ⬜ Planned |
 | **Phase 5 — Online & robustness** | Matchmaking, private rooms, reliability | ⬜ Planned |
 
-We're moving through **Stage 1**, building the rock-solid foundation first — the **waiting room**, **starting a match with a fair turn order**, **rolling dice and moving around the board**, **handing out the bomb**, **the countdown ticking down**, **the explosion itself** (with the bomb returning into play on the next six), and now **quick play** (finding an open game automatically) are done. The rest of the "fun stuff" (passing the bomb between players, declaring the winner, cards, visuals) sits on top of this groundwork.
+We're moving through **Stage 1**, building the rock-solid foundation first — the **waiting room**, **starting a match with a fair turn order**, **rolling dice and moving around the board**, **handing out the bomb**, **the countdown ticking down**, **the explosion itself** (with the bomb returning into play on the next six), **quick play** (finding an open game automatically), and now **the bomb actually passing between players** are done. The rest of the "fun stuff" (turn flow polish, declaring the winner, cards, visuals) sits on top of this groundwork.
 
 ---
 

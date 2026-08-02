@@ -1164,8 +1164,6 @@ group("RR. First 6 arms; counter falls per roll; the run ends in a correct deton
   for (let k = 0; k < N && !exploded; k++) {
     const roller = s.currentTurnUserId;
     const wasActive = s.bomb.isActive;
-    const preHolder = s.bomb.currentHolderUserId;
-    const holderTileBefore = wasActive ? playerById(s, preHolder).currentTile : -1;
     const moverStart = playerById(s, roller).currentTile;
     const disp = makeDispatcher();
     s = applyRoll(s, roller, disp);
@@ -1189,29 +1187,42 @@ group("RR. First 6 arms; counter falls per roll; the run ends in a correct deton
         if (s.players.some((p) => p.hasBomb)) invariantOk = false;
       }
     } else if (expectedCounter > dr.value) {
-      // Ordinary decrementing roll: full distance walked, counter falls by the value,
-      // holder frozen (a post-arm 6 must not re-arm).
+      // Ordinary decrementing roll: full distance walked, counter falls by the value. The
+      // HOLDER may legitimately change here (Feature 1.7: the mover's path can cross the
+      // current holder's tile) — exact transfer correctness is covered exhaustively by the
+      // deterministic III-OOO groups, so this property run only checks what must ALWAYS
+      // hold regardless of who's currently holding it: exactly one consistent holder, and
+      // the counter/movement math is unaffected by whether a transfer happened this step.
       expectedCounter -= dr.value;
-      if (s.bomb.currentHolderUserId !== armedHolder) invariantOk = false;
+      const holderNow = s.bomb.currentHolderUserId;
       if (s.bomb.counterValue !== expectedCounter) invariantOk = false;
       if (s.players.filter((p) => p.hasBomb).length !== 1) invariantOk = false;
+      if (holderNow === null || playerById(s, holderNow).hasBomb !== true) invariantOk = false;
       if (playerById(s, roller).currentTile !== context.computeDestination(moverStart, dr.value)) invariantOk = false;
     } else {
       // expectedCounter <= value: this roll detonates on step `expectedCounter` (1.6).
+      // preHolder (captured before this roll) is NOT a safe predictor of who's eliminated:
+      // Feature 1.7 means THIS SAME roll's own steps can transfer the bomb on an earlier
+      // step, before the fatal one, so the true final holder can differ from preHolder.
+      // Exact transfer semantics are covered exhaustively by the deterministic III-OOO
+      // groups; this property run instead checks SELF-CONSISTENCY — the broadcast payload
+      // must accurately describe the resulting state, whoever actually ended up holding it.
       exploded = true;
       const stepsWalked = expectedCounter;
       const boom = disp.broadcasts.find((b) => b.opcode === 2);
       const payload = boom ? JSON.parse(boom.data) : null;
-      // The holder may BE the mover (their tile moved with them before detonation).
-      const expectedTile = preHolder === roller
-        ? context.computeDestination(moverStart, stepsWalked)
-        : holderTileBefore;
       if (!payload || payload.type !== "bombExploded") explosionOk = false;
-      if (payload && payload.explosionTile !== expectedTile) explosionOk = false;
-      if (payload && payload.eliminatedPlayerIds.indexOf(armedHolder) < 0) explosionOk = false;
+      if (payload && payload.eliminatedPlayerIds.length === 0) explosionOk = false;
+      if (payload) {
+        for (let e = 0; e < payload.eliminatedPlayerIds.length; e++) {
+          const p = playerById(s, payload.eliminatedPlayerIds[e]);
+          if (!p || p.isAlive !== false || p.currentTile !== payload.explosionTile) explosionOk = false;
+        }
+      }
       if (s.bomb.isActive !== false || s.bomb.currentHolderUserId !== null || s.bomb.counterValue !== 0) explosionOk = false;
-      if (playerById(s, armedHolder).isAlive !== false) explosionOk = false;
-      if (playerById(s, armedHolder).hasBomb !== false) explosionOk = false;
+      if (s.players.some((p) => p.hasBomb)) explosionOk = false;
+      // The mover's own tile is unaffected by any transfer (transfers never move anyone),
+      // so this stays independently predictable regardless of what happened to the bomb.
       if (playerById(s, roller).currentTile !== context.computeDestination(moverStart, stepsWalked)) explosionOk = false;
     }
   }
@@ -1226,14 +1237,17 @@ group("RR. First 6 arms; counter falls per roll; the run ends in a correct deton
 // --- SS. Guard: no re-arm while active; the run ends in a detonation -----------
 // Updated for 1.6: the counter no longer rests at 0 — the roll that lands it there
 // detonates the bomb (holder eliminated, bomb deactivated), ending the run.
-group("SS. Armed bomb: holder frozen while active; detonates exactly when the counter runs out");
+group("SS. Armed bomb: no re-arm while active; detonates exactly when the counter runs out");
 {
-  // Pre-arm to a fixed holder/counter, then roll until detonation. While active the holder
-  // never changes (even on a 6). 90 rolls guarantee the min-possible sum (all 1s = 90)
-  // exceeds the starting 77, so the detonation is reached deterministically.
+  // Pre-arm to a fixed holder/counter, then roll until detonation. Since Feature 1.7 the
+  // HOLDER may legitimately change mid-run if paths cross (transfer correctness is covered
+  // exhaustively by the deterministic III-OOO groups) — this run tracks the holder as it
+  // evolves rather than assuming it's pinned to the original. 90 rolls guarantee the
+  // min-possible sum (all 1s = 90) exceeds the starting 77, so the detonation is reached
+  // deterministically.
   let s = startedMatch(["u1", "u2"]);
   context.armBomb(s, "u2", 77);
-  const HOLD = "u2";
+  let currentHolder = "u2";
   let expected = 77;
   let guardOk = true;
   let exploded = false;
@@ -1244,22 +1258,26 @@ group("SS. Armed bomb: holder frozen while active; detonates exactly when the co
     const v = diceResultPayload(disp).value;
     if (expected > v) {
       expected -= v;
-      if (s.bomb.currentHolderUserId !== HOLD) guardOk = false;
+      currentHolder = s.bomb.currentHolderUserId;
       if (s.bomb.counterValue !== expected) guardOk = false;
       if (!s.bomb.isActive) guardOk = false;
-      if (playerById(s, HOLD).hasBomb !== true) guardOk = false;
+      if (currentHolder === null || playerById(s, currentHolder).hasBomb !== true) guardOk = false;
       if (s.players.filter((p) => p.hasBomb).length !== 1) guardOk = false;
     } else {
-      // This roll detonates (1.6): exactly one opcode-2, holder dead, bomb down.
+      // This roll detonates (1.6): exactly one opcode-2, the actual holder dead, bomb down.
+      // `currentHolder` (only updated above on non-detonating rolls) can be stale by one
+      // roll if THIS roll's own steps transferred the bomb before the fatal step (1.7) — so
+      // derive who really died from the post-roll state instead of trusting the tracked var.
       exploded = true;
+      currentHolder = s.players.find((p) => !p.isAlive).userId;
       if (disp.broadcasts.filter((b) => b.opcode === 2).length !== 1) guardOk = false;
       if (s.bomb.isActive !== false || s.bomb.currentHolderUserId !== null) guardOk = false;
       if (s.bomb.counterValue !== 0) guardOk = false;
-      if (playerById(s, HOLD).isAlive !== false) guardOk = false;
-      if (playerById(s, HOLD).hasBomb !== false) guardOk = false;
+      if (playerById(s, currentHolder).isAlive !== false) guardOk = false;
+      if (playerById(s, currentHolder).hasBomb !== false) guardOk = false;
     }
   }
-  check("holder frozen + counter tracked exactly on every pre-detonation roll (incl. any 6s)", guardOk);
+  check("counter tracked exactly on every pre-detonation roll, exactly one consistent holder throughout (incl. any 6s)", guardOk);
   check("the 77-step countdown ended in a detonation within 90 rolls", exploded);
 
   // A rejected roll (out-of-turn) must not arm the bomb.
@@ -1490,7 +1508,9 @@ group("WW. An active bomb decrements by the tiles moved; the mover need not be t
     eq("broadcast matchState carries the decremented counter", lastBroadcastState(disp).bomb.counterValue, 96);
   }
 
-  // (b) A NON-holder rolls: the shared counter still decrements; no transfer happens (that is 1.7).
+  // (b) A NON-holder rolls: the shared counter still decrements; no transfer happens here
+  //     because the mover's path never crosses the holder's tile (spawns are 10 apart, this
+  //     roll only covers 5) — see the dedicated Feature 1.7 groups (III-OOO) for transfers.
   {
     let s = startedMatch(["u1", "u2"]);
     const roller = s.currentTurnUserId;
@@ -1500,7 +1520,7 @@ group("WW. An active bomb decrements by the tiles moved; the mover need not be t
     withRandom([], 0.7, () => { s = applyRoll(s, roller, disp); }); // forced die 5
     eq("forced die value 5", diceResultPayload(disp).value, 5);
     eq("counter decremented by the mover's 5 -> 75", s.bomb.counterValue, 75);
-    eq("holder unchanged (no transfer in 1.5)", s.bomb.currentHolderUserId, holder);
+    eq("holder unchanged (paths don't cross, so 1.7's transfer never fires here)", s.bomb.currentHolderUserId, holder);
     eq("the mover did NOT receive the bomb", playerById(s, roller).hasBomb, false);
     eq("the holder still holds it", playerById(s, holder).hasBomb, true);
     eq("still exactly one holder", s.players.filter((p) => p.hasBomb).length, 1);
@@ -1557,7 +1577,7 @@ group("YY. The arming roll keeps the fresh counter intact; the following roll de
   withRandom([], 0.4, () => { s = applyRoll(s, next, disp2); }); // forced die 3
   eq("next roll value 3", diceResultPayload(disp2).value, 3);
   eq("the subsequent roll decremented 90 -> 87", s.bomb.counterValue, 87);
-  eq("holder still the armer (no transfer in 1.5)", s.bomb.currentHolderUserId, armer);
+  eq("holder still the armer (paths don't cross, so 1.7's transfer never fires here)", s.bomb.currentHolderUserId, armer);
 }
 
 // --- ZZ. Decrement robustness: once-per-turn, crash-safe, cumulative ----------
@@ -1609,6 +1629,10 @@ group("ZZ. Decrement is once-per-turn, committed before broadcasts, and cumulati
   }
 
   // (c) Cumulative decrement across several turns, tracking every mover (2-player alternation).
+  // Since Feature 1.7, crossing paths over 5 rolls can legitimately transfer the bomb — that
+  // was never a guarantee of 1.5's decrement rule, just incidental before transfers existed.
+  // What 1.5 actually guarantees (decrement is correct and cumulative regardless of who holds
+  // or moves it) is still asserted; "who holds it" is no longer pinned to the original holder.
   {
     let s = startedMatch(["u1", "u2"]);
     const first = s.currentTurnUserId;
@@ -1624,7 +1648,9 @@ group("ZZ. Decrement is once-per-turn, committed before broadcasts, and cumulati
     eq("five rolls summing to 20 decrement 100 -> 80", s.bomb.counterValue, 80);
     eq("tracked expectation matches the state", s.bomb.counterValue, expected);
     eq("bomb remained active throughout", s.bomb.isActive, true);
-    eq("holder unchanged across the run (no transfer in 1.5)", s.bomb.currentHolderUserId, first);
+    eq("exactly one holder throughout (1.7 transfers, if any, stay consistent)",
+      s.players.filter((p) => p.hasBomb).length, 1);
+    eq("hasBomb flag agrees with bomb.currentHolderUserId", playerById(s, s.bomb.currentHolderUserId).hasBomb, true);
   }
 }
 
@@ -1799,6 +1825,190 @@ group("GGG. Elimination survives a disconnect -> reconnect round-trip");
   eq("still eliminated after the reconnect", playerById(s, holder).isAlive, false);
   eq("still no bomb holder", s.bomb.currentHolderUserId, null);
   eq("hasBomb still cleared", playerById(s, holder).hasBomb, false);
+}
+
+// =============================================================================
+// Feature 1.7 — bomb transfer rules (per-step, unified Rules 1-3; join-order tie-break)
+// =============================================================================
+
+// --- HHH. transferBomb: pure mutation ------------------------------------------
+group("HHH. transferBomb: pure mutation flips both hasBomb flags and the holder id together");
+{
+  let s = startedMatch(["u1", "u2"]);
+  context.armBomb(s, "u1", 50);
+  context.transferBomb(s, playerById(s, "u1"), playerById(s, "u2"));
+  eq("from.hasBomb cleared", playerById(s, "u1").hasBomb, false);
+  eq("to.hasBomb set", playerById(s, "u2").hasBomb, true);
+  eq("bomb.currentHolderUserId updated", s.bomb.currentHolderUserId, "u2");
+  eq("counter untouched by transfer", s.bomb.counterValue, 50);
+}
+
+// --- III. Rule 1: holder passes another player ---------------------------------
+group("III. Rule 1: holder passes another player -> bomb transfers to them");
+{
+  let s = startedMatch(["u1", "u2"]);
+  const roller = s.currentTurnUserId; // will be the holder
+  const other = otherPlayer(s, roller);
+  context.armBomb(s, roller, 50);
+  const start = playerById(s, roller).currentTile;
+  playerById(s, other).currentTile = context.computeDestination(start, 4);
+  withRandom([], 0.5, () => { s = applyRoll(s, roller, makeDispatcher()); }); // forced die 4
+  eq("mover lands exactly on the other player's tile", playerById(s, roller).currentTile, playerById(s, other).currentTile);
+  eq("bomb transferred to the other player", s.bomb.currentHolderUserId, other);
+  eq("old holder's hasBomb cleared", playerById(s, roller).hasBomb, false);
+  eq("new holder's hasBomb set", playerById(s, other).hasBomb, true);
+  eq("exactly one holder flagged", s.players.filter((p) => p.hasBomb).length, 1);
+}
+
+// --- JJJ. Rule 1 tie-break -------------------------------------------------------
+group("JJJ. Rule 1 tie-break: 2+ others on the landed tile -> first alive by join order wins");
+{
+  // Same two candidate userIds (u2, u3) in both variants; only their JOIN ORDER differs,
+  // proving the winner is driven by state.players array order, not identity or luck.
+  // currentTurnUserId is force-set to u1 so the roller is deterministic across variants.
+  function tieBreakCase(joinOrder, expectedWinner, expectedLoser) {
+    let s = startedMatch(joinOrder);
+    s.currentTurnUserId = "u1";
+    context.armBomb(s, "u1", 50);
+    const start = playerById(s, "u1").currentTile;
+    const landing = context.computeDestination(start, 3);
+    playerById(s, "u2").currentTile = landing;
+    playerById(s, "u3").currentTile = landing;
+    withRandom([], 0.4, () => { s = applyRoll(s, "u1", makeDispatcher()); }); // forced die 3
+    const tag = "(" + joinOrder.join(",") + ") ";
+    eq(tag + "mover lands on the shared tile", playerById(s, "u1").currentTile, landing);
+    eq(tag + "join-order-first candidate wins", s.bomb.currentHolderUserId, expectedWinner);
+    eq(tag + "join-order-second candidate does NOT receive it", playerById(s, expectedLoser).hasBomb, false);
+  }
+  tieBreakCase(["u1", "u2", "u3"], "u2", "u3");
+  tieBreakCase(["u1", "u3", "u2"], "u3", "u2"); // flipped join order -> flipped winner
+}
+
+// --- KKK. Rule 1 skips the dead --------------------------------------------------
+group("KKK. Rule 1 skips eliminated players when choosing a transfer target");
+{
+  let s = startedMatch(["u1", "u2", "u3"]);
+  const roller = s.currentTurnUserId;
+  context.armBomb(s, roller, 50);
+  const others = ["u1", "u2", "u3"].filter((id) => id !== roller);
+  const deadOne = others[0];
+  const aliveOne = others[1];
+  const start = playerById(s, roller).currentTile;
+  const landing = context.computeDestination(start, 2);
+  playerById(s, deadOne).currentTile = landing;
+  playerById(s, deadOne).isAlive = false;
+  playerById(s, aliveOne).currentTile = landing;
+  withRandom([], 0.2, () => { s = applyRoll(s, roller, makeDispatcher()); }); // forced die 2
+  eq("the dead co-tiled player is skipped", s.bomb.currentHolderUserId, aliveOne);
+  eq("dead player's hasBomb never set", playerById(s, deadOne).hasBomb, false);
+}
+
+// --- LLL. Rule 2/3: non-holder receives the bomb --------------------------------
+group("LLL. Rule 2/3: non-holder landing on the holder's tile receives the bomb");
+{
+  // (a) Intermediate step: holder sits ahead of the mover's final tile; transfer fires
+  // mid-walk and movement continues to the full rolled distance (transfer doesn't halt it).
+  {
+    let s = startedMatch(["u1", "u2"]);
+    const roller = s.currentTurnUserId;
+    const holder = otherPlayer(s, roller);
+    context.armBomb(s, holder, 50);
+    const start = playerById(s, roller).currentTile;
+    playerById(s, holder).currentTile = context.computeDestination(start, 2);
+    withRandom([], 0.7, () => { s = applyRoll(s, roller, makeDispatcher()); }); // forced die 5
+    eq("mover receives the bomb mid-walk", s.bomb.currentHolderUserId, roller);
+    eq("mover still walks the full 5 tiles", playerById(s, roller).currentTile, context.computeDestination(start, 5));
+    eq("former holder's hasBomb cleared", playerById(s, holder).hasBomb, false);
+  }
+  // (b) Final-step landing: the roll lands the mover EXACTLY on the holder's tile.
+  {
+    let s = startedMatch(["u1", "u2"]);
+    const roller = s.currentTurnUserId;
+    const holder = otherPlayer(s, roller);
+    context.armBomb(s, holder, 50);
+    const start = playerById(s, roller).currentTile;
+    playerById(s, holder).currentTile = context.computeDestination(start, 3);
+    withRandom([], 0.4, () => { s = applyRoll(s, roller, makeDispatcher()); }); // forced die 3
+    eq("mover receives the bomb landing exactly on the holder", s.bomb.currentHolderUserId, roller);
+    eq("mover and holder share the same tile", playerById(s, roller).currentTile, playerById(s, holder).currentTile);
+  }
+}
+
+// --- MMM. Chained transfers within one roll -------------------------------------
+group("MMM. A single roll can chain two transfers across its own steps");
+{
+  let s = startedMatch(["u1", "u2", "u3"]);
+  const roller = s.currentTurnUserId;
+  const others = ["u1", "u2", "u3"].filter((id) => id !== roller);
+  const holderB = others[0];
+  const holderC = others[1];
+  context.armBomb(s, holderB, 50);
+  const start = playerById(s, roller).currentTile;
+  playerById(s, holderB).currentTile = context.computeDestination(start, 2); // roller receives it on step 2
+  playerById(s, holderC).currentTile = context.computeDestination(start, 4); // roller gives it away on step 4
+  withRandom([], 0.7, () => { s = applyRoll(s, roller, makeDispatcher()); }); // forced die 5, passes both
+  eq("the bomb ends with the third player (chained through the mover)", s.bomb.currentHolderUserId, holderC);
+  eq("the original holder no longer has it", playerById(s, holderB).hasBomb, false);
+  eq("the mover no longer has it either (passed it along on a later step)", playerById(s, roller).hasBomb, false);
+  eq("exactly one holder flagged", s.players.filter((p) => p.hasBomb).length, 1);
+}
+
+// --- NNN. No transfer while the bomb is inactive --------------------------------
+group("NNN. No transfer occurs while the bomb is inactive");
+{
+  // (a) Pre-arm: nothing has ever been armed.
+  {
+    let s = startedMatch(["u1", "u2"]);
+    const roller = s.currentTurnUserId;
+    const other = otherPlayer(s, roller);
+    const start = playerById(s, roller).currentTile;
+    playerById(s, other).currentTile = context.computeDestination(start, 2);
+    withRandom([], 0.2, () => { s = applyRoll(s, roller, makeDispatcher()); }); // forced die 2, lands on other
+    eq("no holder assigned (bomb never armed)", s.bomb.currentHolderUserId, null);
+    check("neither player flagged hasBomb", s.players.every((p) => !p.hasBomb));
+  }
+  // (b) Post-explosion breather: bomb just exploded; the next roll happens before any 6 re-arms.
+  {
+    let s = startedMatch(["u1", "u2", "u3"]);
+    const cur = s.currentTurnUserId;
+    const holder = s.turnOrderUserIds[(s.turnOrderUserIds.indexOf(cur) + 1) % 3];
+    context.armBomb(s, holder, 1);
+    withRandom([], 0.4, () => { s = applyRoll(s, cur, makeDispatcher()); }); // die 3, detonates step 1
+    check("bomb is down after the explosion", !s.bomb.isActive);
+    const mover = s.currentTurnUserId;
+    const target = s.players.find((p) => p.isAlive && p.userId !== mover);
+    const start = playerById(s, mover).currentTile;
+    playerById(s, target.userId).currentTile = context.computeDestination(start, 2);
+    withRandom([], 0.2, () => { s = applyRoll(s, mover, makeDispatcher()); }); // die 2, lands on target
+    eq("still no holder during the breather", s.bomb.currentHolderUserId, null);
+  }
+}
+
+// --- OOO. Transfer and detonation coinciding on the same step -------------------
+// A transfer only fires when mover and target already share a tile, so a detonation
+// on that SAME step always finds both of them co-located — meaning the elimination
+// outcome is the same regardless of whether explodeBomb reads the pre- or post-transfer
+// holder. This test confirms the pipeline (advance -> transfer -> decrement -> explode)
+// behaves correctly in that coincidence, not that the ordering changes who dies.
+group("OOO. A same-step transfer immediately followed by detonation eliminates both");
+{
+  let s = startedMatch(["u1", "u2"]);
+  const roller = s.currentTurnUserId; // does NOT have the bomb
+  const holder = otherPlayer(s, roller);
+  const start = playerById(s, roller).currentTile;
+  const distance = 3;
+  playerById(s, holder).currentTile = context.computeDestination(start, distance);
+  context.armBomb(s, holder, distance); // counter hits exactly 0 on the same step the mover lands
+  const disp = makeDispatcher();
+  withRandom([], 0.4, () => { s = applyRoll(s, roller, disp); }); // forced die 3 (== distance)
+  eq("mover halted exactly on the (former) holder's tile",
+    playerById(s, roller).currentTile, context.computeDestination(start, distance));
+  eq("both players eliminated (co-located at the moment of detonation)",
+    s.players.filter((p) => !p.isAlive).length, 2);
+  const payload = JSON.parse(disp.broadcasts.find((b) => b.opcode === 2).data);
+  eq("bombExploded eliminated both", payload.eliminatedPlayerIds.slice().sort(), [holder, roller].sort());
+  eq("bomb fully deactivated", s.bomb.isActive, false);
+  eq("no holder remains (nobody survives to hold anything)", s.bomb.currentHolderUserId, null);
 }
 
 // =============================================================================

@@ -44,9 +44,14 @@ async function main() {
 
     // Wait for the advanced state on BOTH sockets. Each socket receives its diceResult (4)
     // before its matchState (1), so once a socket shows the advanced turn its diceResult is
-    // already in hand — reading it is race-free.
+    // already in hand — reading it is race-free. turnChanged (3) is different: handleRollDice's
+    // broadcast order is 4 -> 1 -> 3 -> 1, so the FIRST matchState already carries the new
+    // currentTurnUserId and can satisfy the predicate below before turnChanged (3) itself has
+    // arrived on the wire — settle briefly before reading it (same pattern as the rollAny
+    // helper in feature_1_6.live.mjs).
     const moved = await waitForState(rc, (s) => s.currentTurnUserId === other, 8000);
     await waitForState(oc, (s) => s.currentTurnUserId === other, 8000);
+    await sleep(250);
     const dr = dataMessages(rc, OP.DICE_RESULT).pop();
     const drOther = dataMessages(oc, OP.DICE_RESULT).pop();
     A.check("roller received a diceResult (opcode 4)", !!dr && dr.type === "diceResult" && dr.playerId === roller);

@@ -87,8 +87,13 @@ async function main() {
 
   A.group("L1. Rolls decrement the counter per step down to 0 — where the bomb DETONATES (1.6)");
   {
+    // Since Feature 1.7, the HOLDER may legitimately change mid-run if two players' paths
+    // cross (a transfer, not a bug) — exact transfer correctness is covered by the
+    // deterministic harness and by feature_1_7.live.mjs, so this run tracks the holder as it
+    // evolves and asserts the eventual detonation eliminates whoever holds it AT THAT POINT.
     let expected = armedCounter;
-    let trackOk = true, holderFrozen = true, stayedActive = true, noElimination = true;
+    let currentHolder = armedHolder;
+    let trackOk = true, holderConsistent = true, stayedActive = true, noElimination = true;
     let detonated = false, boomState = null;
     const MAX = 130; // ceiling >= max armed counter guarantees the detonation; breaks early
     for (let k = 0; k < MAX && !detonated; k++) {
@@ -105,8 +110,9 @@ async function main() {
       if (expected > dr.value) {
         // Ordinary decrementing roll.
         expected -= dr.value;
+        currentHolder = after.bomb.currentHolderUserId;
         if (after.bomb.counterValue !== expected) trackOk = false;
-        if (after.bomb.currentHolderUserId !== armedHolder) holderFrozen = false;
+        if (currentHolder === null || !playerOf(after, currentHolder) || playerOf(after, currentHolder).hasBomb !== true) holderConsistent = false;
         if (after.bomb.isActive !== true) stayedActive = false;
         if (!after.players.every((p) => p.isAlive)) noElimination = false;
       } else {
@@ -117,23 +123,28 @@ async function main() {
       await sleep(250); // settle the trailing duplicate broadcast before the next baseline
     }
     A.check("counter tracked the exact per-roll decrement until the detonation", trackOk);
-    A.check("holder stayed frozen across all decrements (no transfer before 1.7)", holderFrozen);
+    A.check("exactly one consistent holder throughout (1.7 transfers, if any, stayed consistent)", holderConsistent);
     A.check("bomb stayed active on every pre-detonation roll", stayedActive);
     A.check("nobody was eliminated before the counter ran out", noElimination);
     A.check("the countdown ended in a detonation (1.6)", detonated);
+    // The DETONATING roll's own steps can contain a transfer BEFORE the fatal step (Feature
+    // 1.7), so `currentHolder` (only updated on non-detonating rolls above) can be stale by
+    // one roll here. Derive who actually died from the post-detonation state itself instead
+    // of predicting it — same pattern as feature_1_6.live.mjs's eliminatedId fix.
+    const eliminatedId = boomState && boomState.players.find((p) => !p.isAlive).userId;
     const boom = dataMessages(c1, OP.BOMB_EXPLODED).pop();
     A.check("bombExploded (opcode 2) received", !!boom && boom.type === "bombExploded");
-    A.check("payload eliminates the holder", !!boom && boom.eliminatedPlayerIds.includes(armedHolder));
+    A.check("payload eliminates the actually-detonated holder", !!boom && boom.eliminatedPlayerIds.includes(eliminatedId));
     A.check("post-explosion: bomb inactive, holder cleared, counter 0",
       !!boomState && boomState.bomb.isActive === false &&
       boomState.bomb.currentHolderUserId === null && boomState.bomb.counterValue === 0);
-    A.check("post-explosion: the holder is eliminated",
-      !!boomState && playerOf(boomState, armedHolder).isAlive === false);
+    A.check("post-explosion: the actually-detonated holder is eliminated",
+      !!boomState && playerOf(boomState, eliminatedId).isAlive === false);
     // Both sockets converge on the exploded state.
     await sleep(400);
     const s2 = latest(c2);
-    A.check("the other socket agrees: bomb down and holder eliminated",
-      s2.bomb.isActive === false && playerOf(s2, armedHolder).isAlive === false);
+    A.check("the other socket agrees: bomb down and the actually-detonated holder eliminated",
+      s2.bomb.isActive === false && playerOf(s2, eliminatedId).isAlive === false);
   }
 
   A.group("L2. Authority: an out-of-turn roll decrements nothing");

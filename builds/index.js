@@ -273,12 +273,53 @@ function armBomb(state, holderUserId, counterValue) {
     state.bomb.counterValue = counterValue;
     state.bomb.isActive = true;
 }
+// Pure mutation, mirrors armBomb's invariant: bomb.currentHolderUserId and
+// player.hasBomb never disagree.
+function transferBomb(state, from, to) {
+    from.hasBomb = false;
+    to.hasBomb = true;
+    state.bomb.currentHolderUserId = to.userId;
+}
+// --- Bomb transfer (Feature 1.7) ----------------------------------------------
+// Per-step check (GDD §6 Rules 1-3, unified: every step is a "landing", so the same
+// check covers holder-passes-player, player-passes-holder, and same-tile-on-landing).
+// Called after `mover`'s tile has already been advanced for this step, BEFORE the
+// counter decrement (SERVER_ARCHITECTURE.md Dice Roll order: advance -> transfer ->
+// decrement -> explode) — so a transfer and a same-step detonation resolve against the
+// POST-transfer holder. Returns the new holder's userId for logging, or null if nothing
+// transferred. Rule 4 (skip card) will extend this once Feature 2.6 adds the skip flag.
+function resolveBombTransfer(state, mover) {
+    if (!state.bomb.isActive) {
+        return null; // no bomb in play
+    }
+    if (mover.hasBomb) {
+        // Rule 1: holder passes another player -> transfers to them. Tie-break when 2+
+        // other alive players share the landed tile: first alive match by join order
+        // (state.players array order) — deterministic, matching every other scan in this
+        // file (nextTurnUserId, explodeBomb).
+        for (var i = 0; i < state.players.length; i++) {
+            var other = state.players[i];
+            if (other.userId !== mover.userId && other.isAlive && other.currentTile === mover.currentTile) {
+                transferBomb(state, mover, other);
+                return other.userId;
+            }
+        }
+        return null;
+    }
+    // Rule 2/3: mover (non-holder) lands on the current holder's tile -> receives it.
+    var holder = state.bomb.currentHolderUserId === null ? null : findPlayer(state, state.bomb.currentHolderUserId);
+    if (holder && holder.isAlive && holder.currentTile === mover.currentTile) {
+        transferBomb(state, holder, mover);
+        return mover.userId;
+    }
+    return null;
+}
 // Inbound opcode 10. The current-turn player rolls a server die (1–6) and walks that many
 // tiles clockwise ONE STEP AT A TIME (Feature 1.6 — GDD §8). Per step: advance the tile,
-// then — if the bomb was active before this roll — decrement the counter by 1; the instant
-// it lands exactly on BOMB_COUNTER_FLOOR the bomb detonates at the HOLDER's tile (not
-// necessarily the mover's), every alive player on that tile is eliminated, and the mover's
-// remaining steps are cancelled. Per-step bomb transfer slots into this loop in Feature 1.7.
+// resolve any bomb transfer (Feature 1.7), then — if the bomb was active before this roll —
+// decrement the counter by 1; the instant it lands exactly on BOMB_COUNTER_FLOOR the bomb
+// detonates at the HOLDER's tile (not necessarily the mover's), every alive player on that
+// tile is eliminated, and the mover's remaining steps are cancelled.
 //
 // Feature 1.4 arming doubles as the RE-ARM rule (user ruling 2026-07-20): the first 6 rolled
 // while no bomb was active at roll time arms it to the roller (fresh 60–120 counter) AFTER
@@ -316,7 +357,7 @@ function handleRollDice(state, senderId, logger, dispatcher) {
     for (var step = 0; step < value; step++) {
         player.currentTile = computeDestination(player.currentTile, 1);
         stepsTaken++;
-        // (Feature 1.7 inserts the per-step bomb-transfer check here.)
+        resolveBombTransfer(state, player);
         // The > FLOOR guard keeps the counter from ever going below 0, even from a state a
         // future bug might corrupt — an active bomb never rests at 0 through this handler.
         if (wasActive && state.bomb.counterValue > BOMB_COUNTER_FLOOR) {

@@ -1,9 +1,13 @@
 // Feature 1.4 — LIVE integration + authority test against a running Nakama (Docker).
 // Bomb initialization: the first 6 rolled in a match arms the bomb to that roller with a
 // fresh 60–120 counter (server RNG); later 6s never re-arm. Verified over real sockets on more
-// than one client, with the holder frozen once armed. (Against the current 1.5 server the
-// counter now decrements per roll — the "no re-arm" guarantee is checked via the frozen holder
-// and fresh-counter identity, while the counter is tracked as it decrements.)
+// than one client. "No re-arm" means the bomb never goes inactive and gets a SECOND fresh
+// counter while still armed — proven here by isActive staying true and the counter only ever
+// decrementing by the exact tiles moved (never jumping to a new random value). Since Feature
+// 1.7, the HOLDER identity itself may legitimately change mid-run if two players' paths cross
+// (that's a transfer, not a re-arm) — exact transfer correctness is covered by the
+// deterministic harness and by feature_1_7.live.mjs, so this test tracks the holder as it
+// evolves rather than assuming it's pinned to whoever originally armed it.
 //
 // The die is server RNG, so — like the harness property test — we roll until a 6 appears
 // (expected ~6 rolls; the MAX is only a safety ceiling and the loops break early).
@@ -94,30 +98,32 @@ async function main() {
     A.check("bomb was armed within " + MAX + " rolls", armed);
   }
 
-  A.group("L1. Once armed, later rolls (incl. a 6) never RE-ARM — holder frozen; counter decrements (1.5)");
+  A.group("L1. Once armed, later rolls (incl. a 6) never RE-ARM — counter decrements (1.5)");
   {
     // Updated for 1.6: the loop must stop BEFORE the counter can run out — a roll landing
     // it on 0 now detonates (holder eliminated, bomb down), which is 1.6's own suite's job.
     // Rolling only while expected > 6 guarantees no detonation here (a die is at most 6).
     const MAX = 80; // ceiling; breaks early on a post-arm 6 or when a detonation nears
     let expected = armedCounter;
-    let holderFrozen = true, stayedActive = true, oneHolder = true, counterTracks = true, sawPostArmSix = false;
+    let currentHolder = armedHolder;
+    let stayedActive = true, oneHolder = true, holderConsistent = true, counterTracks = true, sawPostArmSix = false;
     for (let k = 0; k < MAX && expected > 6; k++) {
       const { dr, after } = await rollTurn(clients, matchId, c1);
       expected = Math.max(0, expected - (dr ? dr.value : 0));
-      if (after.bomb.currentHolderUserId !== armedHolder) holderFrozen = false;
+      currentHolder = after.bomb.currentHolderUserId; // may legitimately move via a 1.7 transfer
       if (after.bomb.isActive !== true) stayedActive = false;
       if (after.players.filter((p) => p.hasBomb).length !== 1) oneHolder = false;
+      if (currentHolder === null || !playerOf(after, currentHolder) || playerOf(after, currentHolder).hasBomb !== true) holderConsistent = false;
       if (after.bomb.counterValue !== expected) counterTracks = false;
       if (dr && dr.value === 6) sawPostArmSix = true;
       if (sawPostArmSix && k >= 6) break; // caught a post-arm 6 and rolled a few — done
     }
-    A.check("holder unchanged across post-arm rolls (no re-arm)", holderFrozen && armedHolder !== null);
-    A.check("bomb stayed active across post-arm rolls", stayedActive);
+    A.check("bomb stayed active across post-arm rolls (no re-arm)", stayedActive);
     A.check("exactly one holder flagged throughout", oneHolder);
+    A.check("hasBomb always agrees with bomb.currentHolderUserId", holderConsistent);
     A.check("counter decremented by the tiles moved each roll (Feature 1.5)", counterTracks);
     if (sawPostArmSix) {
-      A.check("a later 6 did NOT re-arm the bomb (holder identity preserved)", holderFrozen);
+      A.check("a later 6 did NOT re-arm the bomb (stayed active, no fresh counter)", stayedActive && counterTracks);
     } else {
       console.log("    (no post-arm 6 before the safety cutoff — the no-re-arm-under-6 guarantee is covered deterministically by the harness and by live 1.6)");
     }

@@ -82,14 +82,18 @@ async function main() {
     const [c1, c2] = clients;
     const { armedHolder, armedCounter } = await armBombLive(clients, matchId, c1);
     const boomState = await detonate(clients, matchId, c1, armedCounter);
+    // Since Feature 1.7, a transfer during the countdown can hand the bomb to the OTHER
+    // player before detonation — so the one actually eliminated may differ from armedHolder.
+    // Derive who really died from the post-detonation state rather than assuming.
+    const eliminatedId = boomState.players.find((p) => !p.isAlive).userId;
 
     const boom = dataMessages(c1, OP.BOMB_EXPLODED).pop();
     A.check("bombExploded (opcode 2) received", !!boom && boom.type === "bombExploded");
-    A.check("payload eliminates the holder", !!boom && boom.eliminatedPlayerIds.includes(armedHolder));
+    A.check("payload eliminates the holder", !!boom && boom.eliminatedPlayerIds.includes(eliminatedId));
     A.check("explosionTile = the dead holder's resting tile",
-      !!boom && playerOf(boomState, armedHolder).currentTile === boom.explosionTile);
-    A.check("holder eliminated in the state", playerOf(boomState, armedHolder).isAlive === false);
-    A.check("holder's hasBomb cleared", playerOf(boomState, armedHolder).hasBomb === false);
+      !!boom && playerOf(boomState, eliminatedId).currentTile === boom.explosionTile);
+    A.check("holder eliminated in the state", playerOf(boomState, eliminatedId).isAlive === false);
+    A.check("holder's hasBomb cleared", playerOf(boomState, eliminatedId).hasBomb === false);
     A.check("bomb fully down (inactive, no holder, counter 0)",
       boomState.bomb.isActive === false && boomState.bomb.currentHolderUserId === null &&
       boomState.bomb.counterValue === 0);
@@ -97,9 +101,9 @@ async function main() {
     await sleep(400);
     const s2 = latest(c2);
     A.check("both sockets agree on the exploded state",
-      s2.bomb.isActive === false && playerOf(s2, armedHolder).isAlive === false);
+      s2.bomb.isActive === false && playerOf(s2, eliminatedId).isAlive === false);
     const boom2 = dataMessages(c2, OP.BOMB_EXPLODED).pop();
-    A.check("the other socket also received bombExploded", !!boom2 && boom2.eliminatedPlayerIds.includes(armedHolder));
+    A.check("the other socket also received bombExploded", !!boom2 && boom2.eliminatedPlayerIds.includes(eliminatedId));
 
     const survivors = boomState.players.filter((p) => p.isAlive).map((p) => p.userId);
     if (survivors.length === 1) {
@@ -107,7 +111,7 @@ async function main() {
       const { dr } = await rollAny(clients, matchId, c1);
       A.check("the survivor's roll still executes (match not stalled)", !!dr && dr.value >= 1 && dr.value <= 6);
       // The dead player's roll is silently ignored.
-      const deadC = clientOf(clients, armedHolder);
+      const deadC = clientOf(clients, eliminatedId);
       const t0 = latest(c1).lastUpdated;
       const diceBefore = dataMessages(c1, OP.DICE_RESULT).length;
       sendData(deadC, matchId, OP.ROLL_DICE, { type: "rollDice" });
