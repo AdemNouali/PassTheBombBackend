@@ -195,13 +195,30 @@ Up to now, a player who lost connection right as their turn came up would just s
 
 ---
 
+### Feature 1.9 — Declaring a Winner ✅ (Done & approved)
+
+The last piece of the core game loop: someone has to actually **win**. This feature watches every explosion and decides, on the spot, whether the match is over.
+
+- 🏆 **Exactly one player left standing? They win, instantly.** The moment an explosion leaves a single survivor, the match ends right then and there — no more rolling, for anyone, including the winner.
+- 🤝 **Nobody left standing? It's a draw.** If an explosion wipes out everyone who was still alive at once, the match ends in a tie — nobody wins, but the game still ends cleanly instead of hanging.
+- ⏹️ **Two or more still standing? Play continues exactly as before** — the bomb comes back on the next rolled six, same as always.
+- 🔒 **Once it's over, it's over** — every further dice roll is silently refused from that point on, even from the winner. There's no way to squeeze in one more move after the match has ended.
+
+> In plain words: **matches now actually finish.** The instant only one player (or nobody) is left standing, the game declares the result and locks the match — no more waiting around after the deciding explosion.
+>
+> *Honest note:* this feature only decides *that* the match is over and *who* won — the victory/draw screens players will actually see are a Unity (Phase 3) concern, not something the server renders.
+
+This completes **Phase 1 — Core Server Foundation**. Every core rule of the game — joining, turns, dice, the bomb, explosions, passing the bomb, and now winning — runs correctly on the server, from an empty room all the way to a declared result.
+
+---
+
 ## 🔍 How we make sure it actually works
 
 We don't just hope it works — we **prove it**, with two kinds of automated testing that re-run every time anything changes:
 
-- 🧪 **Rules checks** — around **510 quick checks** that run the game's rules through every situation we could think of: normal play, awkward timing, people leaving at the worst possible moment, two games running at the same time, dice rolls and movement, handing out the bomb, the countdown ticking down, explosions going off mid-walk (including the nastiest corner cases, like walking onto the holder's tile at the exact moment of the blast), quick-play matchmaking, the bomb passing between players (including chained handoffs in a single move and the tie-break when several players share a tile), turn order correctly skipping disconnected and frozen players, and deliberately "bad" or cheating messages.
-- 🌐 **Real-server play-throughs** — around **210 tests** that **start the actual game server and act like real players** on real connections: joining, readying up, starting a match, rolling and moving, getting the bomb on a rolled six, riding the countdown all the way down to the **explosion**, playing on after a player is eliminated, losing connection and rejoining mid-game (including having a disconnected player's turn skipped and a reconnected player slotting right back into rotation), quick-play find-or-create matching, the bomb passing between players on real (unpredictable) dice rolls, and trying to do things they shouldn't. This includes a **single start-to-finish play-through**: one match of four players that walks through *everything built so far in order*, from creating the room all the way to the bomb going off.
-- ✅ **Everything passes** — over **720 checks in total**, with **zero crashes and zero errors**.
+- 🧪 **Rules checks** — around **540 quick checks** that run the game's rules through every situation we could think of: normal play, awkward timing, people leaving at the worst possible moment, two games running at the same time, dice rolls and movement, handing out the bomb, the countdown ticking down, explosions going off mid-walk (including the nastiest corner cases, like walking onto the holder's tile at the exact moment of the blast), quick-play matchmaking, the bomb passing between players (including chained handoffs in a single move and the tie-break when several players share a tile), turn order correctly skipping disconnected and frozen players, and a win or draw being declared the instant it's earned.
+- 🌐 **Real-server play-throughs** — around **220 tests** that **start the actual game server and act like real players** on real connections: joining, readying up, starting a match, rolling and moving, getting the bomb on a rolled six, riding the countdown all the way down to the **explosion**, playing on after a player is eliminated, losing connection and rejoining mid-game (including having a disconnected player's turn skipped and a reconnected player slotting right back into rotation), quick-play find-or-create matching, the bomb passing between players on real (unpredictable) dice rolls, a match ending correctly the instant only one player (or nobody) is left standing, and trying to do things they shouldn't. This includes a **single start-to-finish play-through**: one match of four players that walks through *everything built so far in order*, from creating the room all the way to the bomb going off.
+- ✅ **Everything passes** — over **760 checks in total**, with **zero crashes and zero errors**.
 - 🔁 **Every feature re-tests the whole game** — from now on, adding a new feature re-runs the **entire history of features from the very first one**, not just the new part. This immediately catches anything a new feature might accidentally change about older behaviour — and it already did more than once: adding the countdown revealed an out-of-date check from an earlier feature, and adding bomb-passing revealed several older checks that had quietly assumed the bomb-holder could never change — all fixed on the spot rather than papered over.
 - 🔧 **We actively hunt for problems** — during review we **found and fixed several real issues before any player could ever hit them**: a moment where a game could briefly accept more than 4 players, leftover empty rooms, making sure a single bad message can **never** crash a game in progress, and guaranteeing a dice roll **can't be triggered twice or leave the game half-finished** even if the network stumbles mid-move.
 
@@ -224,13 +241,13 @@ Where we are in the overall journey:
 | **1.6c — Quick play** | Ask to play and get matched into an open game automatically, no room code needed | ✅ **Done** |
 | **1.7 — Passing the bomb** | The bomb changes hands as players cross paths while moving | ✅ **Done** |
 | **1.8 — Turn advancement** | Disconnected/frozen players don't stall the rotation; reconnecting slots you back in | ✅ **Done** |
-| 1.9 — Winning | Declaring a winner (or a draw) | ⬜ Planned |
+| **1.9 — Winning** | Declaring a winner (or a draw) the instant the match is decided | ✅ **Done** |
 | **Phase 2 — Power cards** | Freeze, push, pull, add-time, dodge | ⬜ Planned |
 | **Phase 3 — The playable app** | The actual game players see and touch (Unity) | ⬜ Planned |
 | **Phase 4 — Polish** | Art, sound, effects, performance | ⬜ Planned |
 | **Phase 5 — Online & robustness** | Matchmaking, private rooms, reliability | ⬜ Planned |
 
-We're moving through **Stage 1**, building the rock-solid foundation first — the **waiting room**, **starting a match with a fair turn order**, **rolling dice and moving around the board**, **handing out the bomb**, **the countdown ticking down**, **the explosion itself** (with the bomb returning into play on the next six), **quick play** (finding an open game automatically), **the bomb actually passing between players**, and now **turn advancement handling disconnects and (soon) frozen players** are done. The rest of the "fun stuff" (declaring the winner, cards, visuals) sits on top of this groundwork.
+**Phase 1 — Core Server Foundation is now complete.** Every core rule the game needs runs correctly on the server: the **waiting room**, **starting a match with a fair turn order**, **rolling dice and moving around the board**, **handing out the bomb**, **the countdown ticking down**, **the explosion itself** (with the bomb returning into play on the next six), **quick play** (finding an open game automatically), **the bomb actually passing between players**, **turn advancement handling disconnects and (soon) frozen players**, and now **declaring a winner or draw**. The "fun stuff" on top — power cards, the actual Unity app players will see and touch, polish, and online robustness — is next.
 
 ---
 
