@@ -2186,6 +2186,106 @@ group("SSS. Win condition (integration): a 3-player multi-elimination explosion 
 }
 
 // =============================================================================
+// Feature 2.1 — Card Data Model & Distribution
+// =============================================================================
+
+group("TTT. drawCardsToFillHand: direct unit coverage (pure, deterministic RNG)");
+{
+  eq("ALL_CARD_TYPES has all 5 types", context.ALL_CARD_TYPES.slice().sort(),
+    ["freeze", "pull", "push", "skip", "timerIncrease"]);
+  eq("MAX_HAND_CARDS compiled to 2", context.MAX_HAND_CARDS, 2);
+
+  // Deterministic: forcing Math.random() -> 0 always picks index 0 of whatever's still
+  // available, proving the second draw excludes the type the first draw just picked.
+  {
+    const p = { handCards: [] };
+    withRandom([0.0, 0.0], 0.0, () => context.drawCardsToFillHand(p));
+    eq("two forced-low draws from empty -> [freeze, push] (no duplicate)", p.handCards, ["freeze", "push"]);
+  }
+  // Forcing Math.random() -> just under 1 always picks the LAST available index.
+  {
+    const p = { handCards: [] };
+    withRandom([0.999999, 0.999999], 0.999999, () => context.drawCardsToFillHand(p));
+    eq("two forced-high draws from empty -> [skip, timerIncrease] (no duplicate)", p.handCards, ["skip", "timerIncrease"]);
+  }
+  // One free slot: only the empty slot is filled; the held card is excluded from the pool.
+  {
+    const p = { handCards: ["freeze"] };
+    withRandom([0.0], 0.0, () => context.drawCardsToFillHand(p));
+    eq("1 free slot, forced-low -> fills with the first non-held type (push)", p.handCards, ["freeze", "push"]);
+  }
+  // Full hand: no-op regardless of RNG.
+  {
+    const p = { handCards: ["pull", "skip"] };
+    withRandom([0.0, 0.0], 0.0, () => context.drawCardsToFillHand(p));
+    eq("full hand -> untouched", p.handCards, ["pull", "skip"]);
+  }
+  // Statistical: many independent empty-hand draws (real RNG) never produce a duplicate
+  // within a hand, and every card type is eventually seen across the sample.
+  {
+    const seenTypes = {};
+    let anyDuplicate = false;
+    for (let i = 0; i < 300; i++) {
+      const p = { handCards: [] };
+      context.drawCardsToFillHand(p);
+      if (p.handCards[0] === p.handCards[1]) anyDuplicate = true;
+      p.handCards.forEach((c) => { seenTypes[c] = true; });
+    }
+    check("300 random full deals: never a duplicate within a hand", !anyDuplicate);
+    eq("300 random full deals: every card type appears at least once",
+      Object.keys(seenTypes).sort(), context.ALL_CARD_TYPES.slice().sort());
+  }
+}
+
+group("UUU. startMatch integration: every player gets a full, duplicate-free starting hand");
+{
+  [2, 3, 4].forEach((n) => {
+    const ids = []; for (let i = 1; i <= n; i++) ids.push("p" + i);
+    const s = startedMatch(ids);
+    ids.forEach((id) => {
+      const p = playerById(s, id);
+      eq(n + "p match: " + id + " hand size 2", p.handCards.length, 2);
+      check(n + "p match: " + id + " hand has no duplicate", p.handCards[0] !== p.handCards[1]);
+      check(n + "p match: " + id + " hand cards are valid CardTypes",
+        p.handCards.every((c) => context.ALL_CARD_TYPES.indexOf(c) >= 0));
+    });
+  });
+}
+
+group("VVV. Turn-start top-off (integration): full hands are untouched; an emptied hand refills when that player's turn starts");
+{
+  // Full hands survive several rounds of rolling unchanged (drawCardsToFillHand no-ops).
+  // Safe from bomb interference: at most 6 rolls * 6 steps = 36 steps, well under the
+  // BOMB_COUNTER_MIN of 60, so no explosion (and thus no elimination) can occur here.
+  {
+    let s = startedMatch(["u1", "u2", "u3"]);
+    const before = {};
+    s.players.forEach((p) => { before[p.userId] = p.handCards.slice(); });
+    for (let k = 0; k < 6; k++) {
+      const roller = s.currentTurnUserId;
+      s = applyRoll(s, roller, makeDispatcher());
+    }
+    s.players.forEach((p) => {
+      eq("full hand for " + p.userId + " unchanged after 6 rolls", p.handCards, before[p.userId]);
+    });
+  }
+  // Manually free both of the NEXT player's slots (stands in for a future card-use feature
+  // consuming a hand — 2.1 only builds the draw side), then drive the current roller's turn
+  // forward. The moment the freed player becomes currentTurnUserId their hand is topped back
+  // off to 2 distinct cards, proving the handleRollDice wiring (not just the pure helper).
+  {
+    let s = startedMatch(["u1", "u2"]);
+    const roller = s.currentTurnUserId;
+    const next = otherPlayer(s, roller);
+    playerById(s, next).handCards = [];
+    withRandom([], 0.0, () => { s = applyRoll(s, roller, makeDispatcher()); }); // die 1, no bomb involvement
+    eq("turn actually advanced to the emptied-hand player", s.currentTurnUserId, next);
+    eq("emptied hand topped back off to 2 cards on turn start", playerById(s, next).handCards.length, 2);
+    check("topped-off hand has no duplicate", playerById(s, next).handCards[0] !== playerById(s, next).handCards[1]);
+  }
+}
+
+// =============================================================================
 // Summary
 // =============================================================================
 console.log("\n" + "=".repeat(60));

@@ -4,6 +4,10 @@
 
 type CardType = "freeze" | "push" | "pull" | "timerIncrease" | "skip";
 
+// Every card type that can be drawn (Feature 2.1). Order is arbitrary — draw selection is
+// uniform random over this list, filtered to exclude types already in the drawing hand.
+const ALL_CARD_TYPES: CardType[] = ["freeze", "push", "pull", "timerIncrease", "skip"];
+
 interface PlayerState {
   userId: string;
   sessionId: string;

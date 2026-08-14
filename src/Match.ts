@@ -62,6 +62,31 @@ function broadcastMatchState(dispatcher: nkruntime.MatchDispatcher, state: Match
   );
 }
 
+// --- Card distribution (Feature 2.1) ------------------------------------------
+
+// Tops off `player`'s hand up to MAX_HAND_CARDS, one uniform-random draw per empty slot,
+// each draw excluding every CardType already in the hand (including ones just drawn in this
+// same call) so a hand never holds two cards of the same type. No-ops on an already-full
+// hand. Called wherever a player's turn genuinely starts: once for every player in
+// startMatch (full starting hand, user ruling) and again for the new current player in
+// handleRollDice's turn-advancement branch (start-of-turn top-off). Frozen players never
+// reach the latter call — nextTurnUserId (Feature 1.8) never assigns them as current, so
+// their turn never "starts" in this sense.
+//
+// Builds the new hand in a local array and assigns it once at the end, rather than pushing
+// onto player.handCards in place — matching every other array mutation in this file
+// (buildTurnOrder's `state.turnOrderUserIds = order`, matchLeave's `matchState.players =
+// ...filter(...)`), none of which mutate a state-provided array in place either.
+function drawCardsToFillHand(player: PlayerState): void {
+  const hand = player.handCards.slice();
+  while (hand.length < MAX_HAND_CARDS) {
+    const available = ALL_CARD_TYPES.filter((c) => hand.indexOf(c) < 0);
+    const pick = available[Math.floor(Math.random() * available.length)];
+    hand.push(pick);
+  }
+  player.handCards = hand;
+}
+
 // --- Match start & turn order (Feature 1.2) ----------------------------------
 
 function broadcastTurnChanged(dispatcher: nkruntime.MatchDispatcher, currentPlayerId: string): void {
@@ -106,12 +131,14 @@ function buildTurnOrder(players: PlayerState[]): string[] {
   return order;
 }
 
-// Transition lobby -> playing: assign spawn tiles (seat i -> i*SPAWN_STRIDE), randomise
-// turn order, set the first turn, then broadcast turnChanged (3) followed by matchState
-// (1). Bomb assignment is intentionally deferred to Feature 1.4.
+// Transition lobby -> playing: assign spawn tiles (seat i -> i*SPAWN_STRIDE), deal every
+// player a full starting hand (Feature 2.1), randomise turn order, set the first turn, then
+// broadcast turnChanged (3) followed by matchState (1). Bomb assignment is intentionally
+// deferred to Feature 1.4.
 function startMatch(state: MatchState, logger: nkruntime.Logger, dispatcher: nkruntime.MatchDispatcher): void {
   for (let i = 0; i < state.players.length; i++) {
     state.players[i].currentTile = (i * SPAWN_STRIDE) % BOARD_SIZE;
+    drawCardsToFillHand(state.players[i]);
   }
   const order = buildTurnOrder(state.players);
   const firstTurn = order[0];
@@ -423,6 +450,11 @@ function handleRollDice(state: MatchState, senderId: string, logger: nkruntime.L
   const nextTurn = matchEnded ? null : nextTurnUserId(state, senderId);
   if (nextTurn !== null) {
     state.currentTurnUserId = nextTurn;
+    // Feature 2.1 — start-of-turn top-off for the player whose turn is now starting.
+    const nextPlayer = findPlayer(state, nextTurn);
+    if (nextPlayer) {
+      drawCardsToFillHand(nextPlayer);
+    }
   } else if (!matchEnded) {
     // The roller is absent from a corrupt turnOrderUserIds. Leave the turn unchanged rather
     // than nulling it; a dead/absent turn holder can never roll, so no progress is faked.

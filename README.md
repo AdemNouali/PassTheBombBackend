@@ -212,13 +212,35 @@ This completes **Phase 1 — Core Server Foundation**. Every core rule of the ga
 
 ---
 
+## 🃏 Phase 2 — Power Cards
+
+With the core game fully working, we've started on the **power cards** — the freeze, push, pull, time-boost, and dodge effects that add chaos on top of the base game.
+
+### Feature 2.1 — Everyone's Got Cards in Hand ✅ (Done & approved)
+
+Before any card can actually *do* anything, players need cards in their hand to use. This feature is that foundation: **getting cards into players' hands, fairly and automatically.**
+
+- 🃏 **Everyone starts with a full hand** — the instant a match begins, every player is dealt **2 different cards**, ready to use.
+- 🔄 **Play a card, get a new one on your next turn** — a hand always has room for **2 cards**; the moment it's your turn, any empty slot is **automatically topped back up** with a fresh card.
+- 🎲 **Always a surprise, never a repeat** — which card you get is random, and the server makes sure **your hand never holds two of the exact same card** at once.
+- 👀 **Your hand rides along with everything else** — like your position and the bomb countdown, your hand of cards is part of the same live picture every player's screen already gets updated with.
+- 🛡️ **Still fully server-decided** — same as the dice and the bomb, **only the server** decides which cards you're dealt; nothing about your hand can be faked or forced from the phone.
+
+> In plain words: **players now walk into every match with cards in hand**, and a used card is quietly replaced the next time it's their turn — so the hand is never sitting empty for long.
+>
+> *Honest note:* this feature is just the "dealing" mechanism — none of the cards actually **do** anything to the game yet (freezing someone, pushing them, adding time to the bomb). Each of those powers is its own upcoming feature (2.2 through 2.6), built and tested one at a time, same as everything else.
+>
+> *Bug we caught before it ever reached players:* the very first version of this feature updated a player's hand in a way that worked perfectly in our local rules-checks but **silently broke the real game server** — a match would simply never start once everyone readied up, with no error message anywhere to explain why. We tracked it down to a subtle difference in how the real server keeps track of live game data versus how our local tests simulate it, fixed the underlying cause, and reran everything (twice more, for good measure) to confirm matches start correctly every time. Full technical details are recorded in `Docs/SERVER_ARCHITECTURE.md` and `Docs/CODING_STANDARDS.md` so it can't quietly happen again in a future card feature.
+
+---
+
 ## 🔍 How we make sure it actually works
 
 We don't just hope it works — we **prove it**, with two kinds of automated testing that re-run every time anything changes:
 
-- 🧪 **Rules checks** — around **540 quick checks** that run the game's rules through every situation we could think of: normal play, awkward timing, people leaving at the worst possible moment, two games running at the same time, dice rolls and movement, handing out the bomb, the countdown ticking down, explosions going off mid-walk (including the nastiest corner cases, like walking onto the holder's tile at the exact moment of the blast), quick-play matchmaking, the bomb passing between players (including chained handoffs in a single move and the tie-break when several players share a tile), turn order correctly skipping disconnected and frozen players, and a win or draw being declared the instant it's earned.
-- 🌐 **Real-server play-throughs** — around **220 tests** that **start the actual game server and act like real players** on real connections: joining, readying up, starting a match, rolling and moving, getting the bomb on a rolled six, riding the countdown all the way down to the **explosion**, playing on after a player is eliminated, losing connection and rejoining mid-game (including having a disconnected player's turn skipped and a reconnected player slotting right back into rotation), quick-play find-or-create matching, the bomb passing between players on real (unpredictable) dice rolls, a match ending correctly the instant only one player (or nobody) is left standing, and trying to do things they shouldn't. This includes a **single start-to-finish play-through**: one match of four players that walks through *everything built so far in order*, from creating the room all the way to the bomb going off.
-- ✅ **Everything passes** — over **760 checks in total**, with **zero crashes and zero errors**.
+- 🧪 **Rules checks** — around **580 quick checks** that run the game's rules through every situation we could think of: normal play, awkward timing, people leaving at the worst possible moment, two games running at the same time, dice rolls and movement, handing out the bomb, the countdown ticking down, explosions going off mid-walk (including the nastiest corner cases, like walking onto the holder's tile at the exact moment of the blast), quick-play matchmaking, the bomb passing between players (including chained handoffs in a single move and the tie-break when several players share a tile), turn order correctly skipping disconnected and frozen players, a win or draw being declared the instant it's earned, and everyone being dealt a fair, duplicate-free hand of cards.
+- 🌐 **Real-server play-throughs** — around **370 tests** that **start the actual game server and act like real players** on real connections: joining, readying up, starting a match, rolling and moving, getting the bomb on a rolled six, riding the countdown all the way down to the **explosion**, playing on after a player is eliminated, losing connection and rejoining mid-game (including having a disconnected player's turn skipped and a reconnected player slotting right back into rotation), quick-play find-or-create matching, the bomb passing between players on real (unpredictable) dice rolls, a match ending correctly the instant only one player (or nobody) is left standing, every player's starting hand of cards arriving correctly over the real connection, and trying to do things they shouldn't. This includes a **single start-to-finish play-through**: one match of four players that walks through *everything built so far in order*, from creating the room all the way to the bomb going off.
+- ✅ **Everything passes** — over **950 checks in total**, with **zero crashes and zero errors**.
 - 🔁 **Every feature re-tests the whole game** — from now on, adding a new feature re-runs the **entire history of features from the very first one**, not just the new part. This immediately catches anything a new feature might accidentally change about older behaviour — and it already did more than once: adding the countdown revealed an out-of-date check from an earlier feature, and adding bomb-passing revealed several older checks that had quietly assumed the bomb-holder could never change — all fixed on the spot rather than papered over.
 - 🔧 **We actively hunt for problems** — during review we **found and fixed several real issues before any player could ever hit them**: a moment where a game could briefly accept more than 4 players, leftover empty rooms, making sure a single bad message can **never** crash a game in progress, and guaranteeing a dice roll **can't be triggered twice or leave the game half-finished** even if the network stumbles mid-move.
 
@@ -242,7 +264,8 @@ Where we are in the overall journey:
 | **1.7 — Passing the bomb** | The bomb changes hands as players cross paths while moving | ✅ **Done** |
 | **1.8 — Turn advancement** | Disconnected/frozen players don't stall the rotation; reconnecting slots you back in | ✅ **Done** |
 | **1.9 — Winning** | Declaring a winner (or a draw) the instant the match is decided | ✅ **Done** |
-| **Phase 2 — Power cards** | Freeze, push, pull, add-time, dodge | ⬜ Planned |
+| **2.1 — Cards in hand** | Every player dealt a full hand at match start, refilled automatically as it's used | ✅ **Done** |
+| **2.2–2.6 — Power cards** | The actual card powers: freeze, push, pull, add-time, dodge | ⬜ Planned |
 | **Phase 3 — The playable app** | The actual game players see and touch (Unity) | ⬜ Planned |
 | **Phase 4 — Polish** | Art, sound, effects, performance | ⬜ Planned |
 | **Phase 5 — Online & robustness** | Matchmaking, private rooms, reliability | ⬜ Planned |
