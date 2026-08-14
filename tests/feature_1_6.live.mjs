@@ -2,11 +2,10 @@
 // Bomb explosion & elimination: the roll that lands the shared counter on exactly 0
 // detonates the bomb at the HOLDER's tile — every alive player standing there is
 // eliminated, the mover's remaining steps are cancelled, and bombExploded (opcode 2) is
-// broadcast before the authoritative matchState. Turn rotation skips eliminated players
-// (a sole survivor gets their own turn back). Re-arm rule (user ruling 2026-07-20): the
-// NEXT rolled 6 after an explosion arms a fresh bomb via the 1.4 path — the bomb always
-// returns through the dice. Win/draw stays 1.9 (phase remains "playing" after the
-// explosion).
+// broadcast before the authoritative matchState. Turn rotation skips eliminated players.
+// Re-arm rule (user ruling 2026-07-20): the NEXT rolled 6 after an explosion arms a fresh
+// bomb via the 1.4 path — the bomb always returns through the dice, but only when 2+ players
+// survive the explosion; with exactly 1 or 0 survivors the match ends instead (Feature 1.9).
 //
 // Usage:  node tests/feature_1_6.live.mjs   (Nakama must be up on :7350 with the 1.6 bundle)
 
@@ -97,35 +96,43 @@ async function main() {
     A.check("bomb fully down (inactive, no holder, counter 0)",
       boomState.bomb.isActive === false && boomState.bomb.currentHolderUserId === null &&
       boomState.bomb.counterValue === 0);
-    A.check("match still in playing (win/draw is 1.9)", boomState.phase === "playing");
+    // Feature 1.9: a 2-player match always ends on this detonation — either 1 or 0 survive.
+    A.check("match ended (Feature 1.9)", boomState.phase === "ended");
     await sleep(400);
     const s2 = latest(c2);
     A.check("both sockets agree on the exploded state",
       s2.bomb.isActive === false && playerOf(s2, eliminatedId).isAlive === false);
+    A.check("both sockets agree the match ended", s2.phase === "ended");
     const boom2 = dataMessages(c2, OP.BOMB_EXPLODED).pop();
     A.check("the other socket also received bombExploded", !!boom2 && boom2.eliminatedPlayerIds.includes(eliminatedId));
 
     const survivors = boomState.players.filter((p) => p.isAlive).map((p) => p.userId);
     if (survivors.length === 1) {
-      A.check("sole survivor holds the turn (dead players skipped)", boomState.currentTurnUserId === survivors[0]);
-      const { dr } = await rollAny(clients, matchId, c1);
-      A.check("the survivor's roll still executes (match not stalled)", !!dr && dr.value >= 1 && dr.value <= 6);
-      // The dead player's roll is silently ignored.
-      const deadC = clientOf(clients, eliminatedId);
+      A.check("the sole survivor is declared winner", boomState.winnerId === survivors[0]);
+      A.check("no draw on a win", boomState.isDraw === false);
+      // The match is over — even the winner's own next roll is now rejected.
+      const winnerC = clientOf(clients, survivors[0]);
       const t0 = latest(c1).lastUpdated;
       const diceBefore = dataMessages(c1, OP.DICE_RESULT).length;
+      sendData(winnerC, matchId, OP.ROLL_DICE, { type: "rollDice" });
+      await sleep(1200);
+      A.check("winner's post-end roll: no diceResult", dataMessages(c1, OP.DICE_RESULT).length === diceBefore);
+      A.check("winner's post-end roll: no state mutation", latest(c1).lastUpdated === t0);
+      // The dead player's roll is silently ignored too.
+      const deadC = clientOf(clients, eliminatedId);
       sendData(deadC, matchId, OP.ROLL_DICE, { type: "rollDice" });
       await sleep(1200);
       A.check("dead player's roll: no diceResult", dataMessages(c1, OP.DICE_RESULT).length === diceBefore);
       A.check("dead player's roll: no state mutation", latest(c1).lastUpdated === t0);
     } else {
       // Rare path: the mover halted on the holder's tile and both died (total wipe).
-      A.check("total wipe: no survivors (draw resolution is 1.9)", survivors.length === 0);
+      A.check("total wipe: no survivors", survivors.length === 0);
+      A.check("total wipe resolves as a draw", boomState.isDraw === true && boomState.winnerId === null);
       const t0 = latest(c1).lastUpdated;
       sendData(c1, matchId, OP.ROLL_DICE, { type: "rollDice" });
       sendData(c2, matchId, OP.ROLL_DICE, { type: "rollDice" });
       await sleep(1200);
-      A.check("post-wipe rolls are silently rejected", latest(c1).lastUpdated === t0);
+      A.check("post-draw rolls are silently rejected", latest(c1).lastUpdated === t0);
     }
   }
 

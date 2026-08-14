@@ -268,6 +268,28 @@ function broadcastBombExploded(dispatcher, explosion) {
         eliminatedPlayerIds: explosion.eliminatedPlayerIds,
     }));
 }
+// --- Win condition (Feature 1.9) ----------------------------------------------
+// Resolve win/draw from the post-elimination survivor count (GDD §5 re-arm section / §10-§11).
+// Deterministic given the state, so unit-tested exactly, mirroring explodeBomb/armBomb's
+// mutate-in-place style. Only called by the caller after an explosion just resolved: 0 alive
+// -> draw; exactly 1 alive -> that player wins; 2+ alive -> a no-op, leaving the standing
+// re-arm-via-next-6 path (Feature 1.6) to continue untouched. Returns true when the match just
+// ended, so the caller can skip turn advancement/re-arm and broadcast the ended matchState —
+// once phase is "ended", handleRollDice's own leading phase check rejects every further roll.
+function resolveWinCondition(state) {
+    var alive = state.players.filter(function (p) { return p.isAlive; });
+    if (alive.length === 0) {
+        state.phase = "ended";
+        state.isDraw = true;
+        return true;
+    }
+    if (alive.length === 1) {
+        state.phase = "ended";
+        state.winnerId = alive[0].userId;
+        return true;
+    }
+    return false;
+}
 // Arm the bomb to `holderUserId` with an explicit `counterValue` — deterministic given its
 // inputs (the RNG lives in rollBombCounter) so the mutation can be unit-tested exactly. Sets
 // the holder's hasBomb flag and the bomb's holder/counter/active fields together so
@@ -382,22 +404,28 @@ function handleRollDice(state, senderId, logger, dispatcher) {
             }
         }
     }
+    // Feature 1.9 — resolve win/draw from the explosion's aftermath BEFORE arming/turn
+    // advancement, so a match-ending detonation never re-arms a bomb or hands off a turn.
+    var matchEnded = explosion !== null && resolveWinCondition(state);
     // Feature 1.4 arming — and, post-explosion, the 1.6 re-arm (same rule; user ruling): the
     // first 6 rolled while no bomb was active AT ROLL TIME arms a fresh bomb to this roller.
     // Gating on the pre-roll snapshot (not the live isActive) also stops a 6 whose own steps
-    // just detonated the previous bomb from instantly re-arming to the mover.
+    // just detonated the previous bomb from instantly re-arming to the mover. A match-ending
+    // detonation never reaches here anyway: it implies wasActive was true, so `!wasActive`
+    // is already false — matchEnded needs no separate guard on this branch.
     if (!wasActive && value === BOMB_ARM_ROLL) {
         armBomb(state, senderId, rollBombCounter());
         logger.info("bomb_realtime_match: bomb armed to " + senderId + " with counter " + state.bomb.counterValue);
     }
-    var nextTurn = nextTurnUserId(state, senderId);
+    // No next turn to compute once the match has ended (Feature 1.9) — currentTurnUserId is
+    // simply left at its last value; phase!=="playing" already rejects every further roll.
+    var nextTurn = matchEnded ? null : nextTurnUserId(state, senderId);
     if (nextTurn !== null) {
         state.currentTurnUserId = nextTurn;
     }
-    else {
-        // Either the roller is absent from a corrupt turnOrderUserIds, or nobody is left alive
-        // (total wipe — resolved as a draw in Feature 1.9). Leave the turn unchanged rather
-        // than nulling it; dead/absent turn holders can never roll, so no progress is faked.
+    else if (!matchEnded) {
+        // The roller is absent from a corrupt turnOrderUserIds. Leave the turn unchanged rather
+        // than nulling it; a dead/absent turn holder can never roll, so no progress is faked.
         logger.warn("bomb_realtime_match: no eligible next turn after " + senderId + "; turn left unchanged");
     }
     state.lastUpdated = Date.now();
@@ -405,6 +433,10 @@ function handleRollDice(state, senderId, logger, dispatcher) {
         logger.info("bomb_realtime_match: bomb exploded on tile " + explosion.explosionTile +
             " eliminating [" + explosion.eliminatedPlayerIds.join(", ") + "]; " +
             (value - stepsTaken) + " step(s) cancelled");
+    }
+    if (matchEnded) {
+        logger.info("bomb_realtime_match: match ended — " +
+            (state.isDraw ? "draw" : "winner " + state.winnerId));
     }
     logger.info("bomb_realtime_match: player " + senderId + " rolled " + value + " -> tile " + player.currentTile);
     // --- Broadcasts (best-effort; the state above is already committed & consistent). ---

@@ -1603,8 +1603,10 @@ group("XX. A roll exceeding the counter detonates mid-move: halt, elimination, o
   eq("payload explosionTile = the tile the holder halted on", payload && payload.explosionTile,
     context.computeDestination(start, 3));
   eq("payload eliminated = [holder]", payload && payload.eliminatedPlayerIds, [roller]);
-  eq("broadcast sequence is 4,2,1,3,1", broadcastOpcodes(disp), [4, 2, 1, 3, 1]);
-  eq("turn advanced to the survivor", s.currentTurnUserId, other);
+  // Feature 1.9: exactly 1 survivor ends the match — no turnChanged, no re-arm to compute.
+  eq("broadcast sequence is 4,2,1 (no turnChanged — match ended)", broadcastOpcodes(disp), [4, 2, 1]);
+  eq("match ended", s.phase, "ended");
+  eq("the survivor is declared winner", s.winnerId, other);
   eq("the detonating 6 did NOT re-arm on the same roll", s.bomb.isActive, false);
 }
 
@@ -1721,7 +1723,16 @@ group("AAA. A roll exactly equal to the counter walks the full distance, then de
     playerById(s, roller).currentTile, context.computeDestination(start, 4));
   eq("bomb detonated on the final step", s.bomb.isActive, false);
   eq("holder eliminated", playerById(s, roller).isAlive, false);
-  eq("the survivor gets the turn", s.currentTurnUserId, other);
+  // Feature 1.9: exactly 1 survivor ends the match instead of handing back a turn.
+  eq("match ended", s.phase, "ended");
+  eq("the survivor is declared winner", s.winnerId, other);
+  eq("no draw", s.isDraw, false);
+  eq("broadcast sequence is 4,2,1 (no turnChanged — match ended)", broadcastOpcodes(disp), [4, 2, 1]);
+  const before = snap(s);
+  const disp2 = makeDispatcher();
+  const r = loop(s, [rollMsg(other)], 2, disp2);
+  eq("post-win roll rejected, even from the winner (state unchanged)", snap(r.state), before);
+  eq("post-win: no broadcasts", disp2.broadcasts.length, 0);
 }
 
 // --- BBB. Mover != holder: remote detonation halts the mover -------------------
@@ -1743,12 +1754,16 @@ group("BBB. A non-holder's roll detonates the static holder; the mover halts and
   eq("explosionTile is the HOLDER's tile, not the mover's", payload.explosionTile, holderTile);
   eq("eliminated = [holder]", payload.eliminatedPlayerIds, [holder]);
   eq("the mover's detonating 6 did not re-arm (bomb stays down)", s.bomb.isActive, false);
-  // 2-player match: the roller is now the sole survivor — the rotation hands the turn back.
-  eq("sole survivor gets their own turn back", s.currentTurnUserId, roller);
+  // Feature 1.9: 2-player match, the roller is now the sole survivor — the match ends
+  // instead of handing the turn back.
+  eq("match ended", s.phase, "ended");
+  eq("the surviving roller is declared winner", s.winnerId, roller);
+  eq("no draw", s.isDraw, false);
+  const before = snap(s);
   const disp2 = makeDispatcher();
-  withRandom([], 0.0, () => { s = applyRoll(s, roller, disp2); }); // die 1
-  eq("sole survivor's next roll still executes (match not stalled)",
-    disp2.broadcasts.filter((b) => b.opcode === 4).length, 1);
+  const r = loop(s, [rollMsg(roller)], 2, disp2);
+  eq("post-win roll rejected, even from the winner (state unchanged)", snap(r.state), before);
+  eq("post-win: no broadcasts", disp2.broadcasts.length, 0);
 }
 
 // --- CCC. Mover reaches the holder's tile on the fatal step: both die ----------
@@ -1771,7 +1786,11 @@ group("CCC. Detonation on the step the mover lands on the holder's tile eliminat
     [roller, holder].sort());
   // Total wipe (0 alive): no eligible next turn — no turnChanged, turn left unchanged.
   eq("broadcast sequence is 4,2,1 (no turnChanged on a total wipe)", broadcastOpcodes(disp), [4, 2, 1]);
-  eq("turn left unchanged (draw resolution is Feature 1.9)", s.currentTurnUserId, roller);
+  eq("turn left unchanged (nobody survives to take one)", s.currentTurnUserId, roller);
+  // Feature 1.9: 0 survivors resolves as a draw.
+  eq("match ended in a draw", s.phase, "ended");
+  eq("isDraw set", s.isDraw, true);
+  eq("no winner", s.winnerId, null);
   // Nobody can roll any more; the state is inert but the match must not crash.
   const before = snap(s);
   const disp2 = makeDispatcher();
@@ -1846,8 +1865,11 @@ group("FFF. Explosion commits before broadcasts; a dispatcher failure cannot dou
   const st = r.state;
   eq("explosion committed despite the failure (bomb down)", st.bomb.isActive, false);
   eq("holder eliminated despite the failure", playerById(st, roller).isAlive, false);
-  eq("turn advanced to the survivor despite the failure", st.currentTurnUserId, other);
-  // Retry next tick: the now-dead roller is rejected; nothing re-detonates or mutates.
+  // Feature 1.9: the sole survivor ends the match despite the broadcast failure — the win
+  // resolution is part of the same pre-broadcast commit as the explosion itself.
+  eq("match ended despite the failure", st.phase, "ended");
+  eq("the survivor is declared winner despite the failure", st.winnerId, other);
+  // Retry next tick: rejected both because the roller is dead AND the match has ended.
   const before = snap(st);
   const disp2 = makeDispatcher();
   const st2 = loop(st, [rollMsg(roller)], 2, disp2).state;
@@ -2057,6 +2079,9 @@ group("OOO. A same-step transfer immediately followed by detonation eliminates b
   eq("bombExploded eliminated both", payload.eliminatedPlayerIds.slice().sort(), [holder, roller].sort());
   eq("bomb fully deactivated", s.bomb.isActive, false);
   eq("no holder remains (nobody survives to hold anything)", s.bomb.currentHolderUserId, null);
+  // Feature 1.9: 0 survivors resolves as a draw here too.
+  eq("match ended in a draw", s.phase, "ended");
+  eq("isDraw set", s.isDraw, true);
 }
 
 // --- PPP. Turn advancement (integration): frozen player's turn is consumed ---
@@ -2094,6 +2119,70 @@ group("QQQ. Turn advancement (integration): a disconnected player is skipped wit
   eq("skipped player remains disconnected (untouched)", playerById(s, skipped).connected, false);
   eq("turnChanged broadcasts the eligible player, not the disconnected one",
     turnChangedPayload(disp).currentPlayerId, landsOn);
+}
+
+// =============================================================================
+// Feature 1.9 — win condition (resolveWinCondition; wired into handleRollDice)
+// =============================================================================
+
+group("RRR. resolveWinCondition: direct unit coverage — 2+ no-op, exactly 1 wins, 0 is a draw");
+{
+  const st = (aliveFlags) => ({
+    players: aliveFlags.map((alive, i) => ({ userId: "u" + (i + 1), isAlive: alive })),
+    phase: "playing", winnerId: null, isDraw: false,
+  });
+
+  {
+    const s = st([true, true, true]);
+    const ended = context.resolveWinCondition(s);
+    eq("3 alive -> no-op return value", ended, false);
+    eq("phase untouched", s.phase, "playing");
+    eq("winnerId untouched", s.winnerId, null);
+    eq("isDraw untouched", s.isDraw, false);
+  }
+  {
+    const s = st([true, true, false]);
+    const ended = context.resolveWinCondition(s);
+    eq("2 alive -> no-op return value", ended, false);
+    eq("phase untouched", s.phase, "playing");
+  }
+  {
+    const s = st([true, false, false]);
+    const ended = context.resolveWinCondition(s);
+    eq("1 alive -> ended", ended, true);
+    eq("phase ended", s.phase, "ended");
+    eq("winnerId is the sole survivor", s.winnerId, "u1");
+    eq("isDraw stays false on a win", s.isDraw, false);
+  }
+  {
+    const s = st([false, false, false]);
+    const ended = context.resolveWinCondition(s);
+    eq("0 alive -> ended", ended, true);
+    eq("phase ended", s.phase, "ended");
+    eq("isDraw true", s.isDraw, true);
+    eq("winnerId stays null on a draw", s.winnerId, null);
+  }
+}
+
+// --- SSS. Win condition (integration): not special-cased to 2-player matches ---
+group("SSS. Win condition (integration): a 3-player multi-elimination explosion can still end the match");
+{
+  let s = startedMatch(["u1", "u2", "u3"]);
+  const roller = s.currentTurnUserId;
+  const others = s.turnOrderUserIds.filter((u) => u !== roller);
+  // Stack both non-rollers onto the same tile as the eventual explosion, then arm the bomb to
+  // one of them with 1 step left — a single detonation eliminates both, leaving only the
+  // roller, proving 1.9 isn't only reachable from a 2-player match.
+  const explosionTile = playerById(s, others[0]).currentTile;
+  playerById(s, others[1]).currentTile = explosionTile;
+  context.armBomb(s, others[0], 1);
+  const disp = makeDispatcher();
+  withRandom([], 0.0, () => { s = applyRoll(s, roller, disp); }); // die 1 -> detonates on step 1
+  eq("both non-rollers eliminated", others.every((u) => playerById(s, u).isAlive === false), true);
+  eq("only the roller survives", s.players.filter((p) => p.isAlive).map((p) => p.userId), [roller]);
+  eq("match ended even though it started with 3 players", s.phase, "ended");
+  eq("the sole survivor is declared winner", s.winnerId, roller);
+  eq("no draw", s.isDraw, false);
 }
 
 // =============================================================================

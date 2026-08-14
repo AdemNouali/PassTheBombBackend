@@ -189,7 +189,10 @@ async function main() {
   A.check("bomb fully down (inactive, no holder, counter 0)",
     boomState.bomb.isActive === false && boomState.bomb.currentHolderUserId === null &&
     boomState.bomb.counterValue === 0);
-  A.check("match still playing (win/draw is 1.9)", boomState.phase === "playing");
+  // In this 4-player game a single-tile detonation almost always leaves 2+ survivors, so the
+  // match continues (Feature 1.9 only ends it at exactly 1 or 0 survivors — see feature_1_9
+  // .live.mjs for that path exercised directly in a 2-player match).
+  A.check("match still playing (2+ survivors)", boomState.phase === "playing");
   const aliveIds = boomState.players.filter((p) => p.isAlive).map((p) => p.userId);
   A.check("survivors remain in a 4-player game", aliveIds.length >= 1, JSON.stringify(aliveIds));
   A.check("the turn rests on an alive player (dead players are skipped)",
