@@ -186,12 +186,16 @@ function handleReady(state, senderId, logger, dispatcher) {
 function computeDestination(fromTile, roll) {
     return (fromTile + roll) % BOARD_SIZE;
 }
-// Pure: the userId of the next ALIVE player after `currentUserId` in turnOrderUserIds,
-// wrapping and scanning at most one full cycle — so a sole survivor gets their own turn
-// back. Returns null when the current user is absent from the order OR no alive player
-// remains; the caller then leaves the turn untouched rather than corrupting it.
-// Eliminated players are skipped but stay in turnOrderUserIds (the immutable seating is
-// also the 1.6b re-arm tie-breaker); skipping disconnected/frozen players is Feature 1.8.
+// The userId of the next eligible player after `currentUserId` in turnOrderUserIds —
+// eligible meaning isAlive && connected && !isFrozen — wrapping and scanning at most one
+// full cycle so a sole survivor gets their own turn back. Returns null when the current
+// user is absent from the order OR no eligible player remains; the caller then leaves the
+// turn untouched rather than corrupting it. Eliminated/disconnected players are skipped
+// with no mutation. A frozen player's turn is CONSUMED as it is skipped (Feature 1.8, GDD
+// §7): clear their isFrozen flag in place so they are eligible again next lap — this is a
+// deliberate, documented mutation, matching this file's other "deterministic given inputs,
+// mutates in place" helpers (explodeBomb, resolveBombTransfer). Eliminated players still
+// stay in turnOrderUserIds (the immutable seating is also the 1.6b re-arm tie-breaker).
 function nextTurnUserId(state, currentUserId) {
     var order = state.turnOrderUserIds;
     var idx = order.indexOf(currentUserId);
@@ -200,9 +204,14 @@ function nextTurnUserId(state, currentUserId) {
     }
     for (var offset = 1; offset <= order.length; offset++) {
         var candidate = findPlayer(state, order[(idx + offset) % order.length]);
-        if (candidate !== null && candidate.isAlive) {
-            return candidate.userId;
+        if (candidate === null || !candidate.isAlive || !candidate.connected) {
+            continue;
         }
+        if (candidate.isFrozen) {
+            candidate.isFrozen = false; // turn consumed: no roll/move, counter unchanged (GDD §7)
+            continue;
+        }
+        return candidate.userId;
     }
     return null;
 }
@@ -336,7 +345,9 @@ function resolveBombTransfer(state, mover) {
 // a fully-progressed, consistent state — the roller can never move, detonate, or take a turn
 // twice on a retried tick. Broadcast order: diceResult (4) -> [bombExploded (2) if it
 // detonated] -> matchState (1) -> turnChanged (3) -> matchState (1). Turn advancement skips
-// eliminated players (nextTurnUserId); disconnected/frozen skipping is Feature 1.8.
+// eliminated, disconnected, and frozen players (nextTurnUserId — Feature 1.8); a frozen
+// player's flag is cleared as their turn is consumed, so that clear is already part of the
+// single committed state this handler's matchState broadcasts reflect.
 function handleRollDice(state, senderId, logger, dispatcher) {
     if (state.phase !== "playing") {
         return; // AR2 — rolls are only valid mid-match

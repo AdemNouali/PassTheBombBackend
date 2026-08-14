@@ -812,13 +812,23 @@ group("AA. computeDestination wraps clockwise at BOARD_SIZE");
 // --- BB. Pure turn rotation --------------------------------------------------
 // Updated for 1.6: nextTurnUserId now takes the state (it must read isAlive) and skips
 // eliminated players; the order itself is never mutated.
-group("BB. nextTurnUserId: next ALIVE in order, wraps, skips the dead, null when none");
+// Updated for 1.8: eligibility also requires connected, and a frozen-but-otherwise-
+// eligible candidate has its turn CONSUMED (isFrozen cleared in place) as it is skipped.
+group("BB. nextTurnUserId: next eligible in order, wraps, skips dead/disconnected, consumes frozen, null when none");
 {
-  // Minimal states: nextTurnUserId reads only turnOrderUserIds + players[].userId/isAlive.
-  const st = (order, dead) => ({
+  // Minimal states: nextTurnUserId reads turnOrderUserIds + players[].userId/isAlive/
+  // connected/isFrozen. connected defaults true, isFrozen defaults false unless listed.
+  const st = (order, dead, disconnected, frozen) => ({
     turnOrderUserIds: order,
-    players: order.map((u) => ({ userId: u, isAlive: !(dead || []).includes(u) })),
+    players: order.map((u) => ({
+      userId: u,
+      isAlive: !(dead || []).includes(u),
+      connected: !(disconnected || []).includes(u),
+      isFrozen: (frozen || []).includes(u),
+    })),
   });
+
+  // --- Pre-existing dead/wrap coverage, now against connected:true/isFrozen:false state ---
   eq("[a,b,c] a -> b", context.nextTurnUserId(st(["a", "b", "c"]), "a"), "b");
   eq("[a,b,c] b -> c", context.nextTurnUserId(st(["a", "b", "c"]), "b"), "c");
   eq("[a,b,c] c -> a (wrap)", context.nextTurnUserId(st(["a", "b", "c"]), "c"), "a");
@@ -832,6 +842,44 @@ group("BB. nextTurnUserId: next ALIVE in order, wraps, skips the dead, null when
   eq("[a†,b] a -> b (a dead current player still finds a successor)",
     context.nextTurnUserId(st(["a", "b"], ["a"]), "a"), "b");
   eq("[a†,b†] nobody alive -> null", context.nextTurnUserId(st(["a", "b"], ["a", "b"]), "a"), null);
+
+  // --- 1.8: disconnected skip (no mutation) ---
+  {
+    const s = st(["a", "b", "c"], [], ["b"]);
+    eq("[a,b(discon),c] a -> c (skips disconnected b)", context.nextTurnUserId(s, "a"), "c");
+    eq("disconnected b left untouched", s.players[1].connected, false);
+  }
+  eq("[a,b(discon)†,c] nobody eligible but a wraps back to self",
+    context.nextTurnUserId(st(["a", "b"], [], ["b"]), "a"), "a");
+  eq("[a†,b(discon)] all ineligible -> null", context.nextTurnUserId(st(["a", "b"], ["a"], ["b"]), "a"), null);
+
+  // --- 1.8: frozen consumption — cleared in place, scan continues past them ---
+  {
+    const s = st(["a", "b", "c"], [], [], ["b"]);
+    eq("[a,b(frozen),c] a -> c (b's turn consumed, not returned)", context.nextTurnUserId(s, "a"), "c");
+    eq("consumed b has isFrozen cleared", s.players[1].isFrozen, false);
+  }
+  {
+    // Both b and c frozen: scan consumes both in this same lap and wraps back to a.
+    const s = st(["a", "b", "c"], [], [], ["b", "c"]);
+    eq("[a,b(frozen),c(frozen)] a -> a (wraps after consuming both)", context.nextTurnUserId(s, "a"), "a");
+    eq("b unfrozen after being consumed", s.players[1].isFrozen, false);
+    eq("c unfrozen after being consumed", s.players[2].isFrozen, false);
+  }
+
+  // --- 1.8: frozen + disconnected combos ---
+  {
+    // b is frozen AND disconnected: skip is via the disconnected branch, no consumption.
+    const s = st(["a", "b", "c"], [], ["b"], ["b"]);
+    eq("[a,b(frozen+discon),c] a -> c", context.nextTurnUserId(s, "a"), "c");
+    eq("disconnected+frozen b: flag untouched (never reached the frozen branch)", s.players[1].isFrozen, true);
+  }
+  {
+    // c dead, b frozen: consume b, then skip dead c, wrap to a.
+    const s = st(["a", "b", "c"], ["c"], [], ["b"]);
+    eq("[a,b(frozen),c†] a -> a (consumes b, skips dead c, wraps)", context.nextTurnUserId(s, "a"), "a");
+    eq("b unfrozen", s.players[1].isFrozen, false);
+  }
 }
 
 // --- CC. rollDie range (statistical) ----------------------------------------
@@ -2009,6 +2057,43 @@ group("OOO. A same-step transfer immediately followed by detonation eliminates b
   eq("bombExploded eliminated both", payload.eliminatedPlayerIds.slice().sort(), [holder, roller].sort());
   eq("bomb fully deactivated", s.bomb.isActive, false);
   eq("no holder remains (nobody survives to hold anything)", s.bomb.currentHolderUserId, null);
+}
+
+// --- PPP. Turn advancement (integration): frozen player's turn is consumed ---
+group("PPP. Turn advancement (integration): a frozen player's turn is consumed and cleared");
+{
+  let s = startedMatch(["u1", "u2", "u3"]);
+  const order = s.turnOrderUserIds;
+  const roller = s.currentTurnUserId;
+  const skipped = order[(order.indexOf(roller) + 1) % order.length];
+  const landsOn = order[(order.indexOf(roller) + 2) % order.length];
+  playerById(s, skipped).isFrozen = true;
+  const disp = makeDispatcher();
+  s = applyRoll(s, roller, disp);
+  eq("turn skips the frozen player, lands two seats over", s.currentTurnUserId, landsOn);
+  eq("skipped player's isFrozen cleared by the consumed turn", playerById(s, skipped).isFrozen, false);
+  eq("turnChanged broadcasts the eligible player, not the consumed one",
+    turnChangedPayload(disp).currentPlayerId, landsOn);
+  const lastState = fullStateBroadcasts(disp).slice(-1)[0];
+  const wireSkipped = JSON.parse(lastState.data).state.players.find((p) => p.userId === skipped);
+  eq("final matchState broadcast reflects the cleared frozen flag", wireSkipped.isFrozen, false);
+}
+
+// --- QQQ. Turn advancement (integration): disconnected player is skipped ----
+group("QQQ. Turn advancement (integration): a disconnected player is skipped without mutation");
+{
+  let s = startedMatch(["u1", "u2", "u3"]);
+  const order = s.turnOrderUserIds;
+  const roller = s.currentTurnUserId;
+  const skipped = order[(order.indexOf(roller) + 1) % order.length];
+  const landsOn = order[(order.indexOf(roller) + 2) % order.length];
+  playerById(s, skipped).connected = false;
+  const disp = makeDispatcher();
+  s = applyRoll(s, roller, disp);
+  eq("turn skips the disconnected player, lands two seats over", s.currentTurnUserId, landsOn);
+  eq("skipped player remains disconnected (untouched)", playerById(s, skipped).connected, false);
+  eq("turnChanged broadcasts the eligible player, not the disconnected one",
+    turnChangedPayload(disp).currentPlayerId, landsOn);
 }
 
 // =============================================================================
