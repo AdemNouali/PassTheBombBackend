@@ -77,10 +77,17 @@ function broadcastMatchState(dispatcher: nkruntime.MatchDispatcher, state: Match
 // onto player.handCards in place — matching every other array mutation in this file
 // (buildTurnOrder's `state.turnOrderUserIds = order`, matchLeave's `matchState.players =
 // ...filter(...)`), none of which mutate a state-provided array in place either.
-function drawCardsToFillHand(player: PlayerState): void {
+function drawCardsToFillHand(player: PlayerState, logger: nkruntime.Logger): void {
   const hand = player.handCards.slice();
   while (hand.length < MAX_HAND_CARDS) {
     const available = ALL_CARD_TYPES.filter((c) => hand.indexOf(c) < 0);
+    if (available.length === 0) {
+      // MAX_HAND_CARDS >= ALL_CARD_TYPES.length: the no-duplicates pool is exhausted before
+      // the hand is full. Stop topping off rather than pushing undefined (CODING_STANDARDS:
+      // server errors log and return, never throw).
+      logger.error("drawCardsToFillHand: card pool exhausted for user %s (hand size %d, MAX_HAND_CARDS %d)", player.userId, hand.length, MAX_HAND_CARDS);
+      break;
+    }
     const pick = available[Math.floor(Math.random() * available.length)];
     hand.push(pick);
   }
@@ -138,7 +145,7 @@ function buildTurnOrder(players: PlayerState[]): string[] {
 function startMatch(state: MatchState, logger: nkruntime.Logger, dispatcher: nkruntime.MatchDispatcher): void {
   for (let i = 0; i < state.players.length; i++) {
     state.players[i].currentTile = (i * SPAWN_STRIDE) % BOARD_SIZE;
-    drawCardsToFillHand(state.players[i]);
+    drawCardsToFillHand(state.players[i], logger);
   }
   const order = buildTurnOrder(state.players);
   const firstTurn = order[0];
@@ -453,7 +460,7 @@ function handleRollDice(state: MatchState, senderId: string, logger: nkruntime.L
     // Feature 2.1 — start-of-turn top-off for the player whose turn is now starting.
     const nextPlayer = findPlayer(state, nextTurn);
     if (nextPlayer) {
-      drawCardsToFillHand(nextPlayer);
+      drawCardsToFillHand(nextPlayer, logger);
     }
   } else if (!matchEnded) {
     // The roller is absent from a corrupt turnOrderUserIds. Leave the turn unchanged rather

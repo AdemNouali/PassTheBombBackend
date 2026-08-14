@@ -4,9 +4,20 @@
 
 type CardType = "freeze" | "push" | "pull" | "timerIncrease" | "skip";
 
-// Every card type that can be drawn (Feature 2.1). Order is arbitrary — draw selection is
-// uniform random over this list, filtered to exclude types already in the drawing hand.
-const ALL_CARD_TYPES: CardType[] = ["freeze", "push", "pull", "timerIncrease", "skip"];
+// Every card type that can be drawn (Feature 2.1), keyed as a Record so TypeScript requires
+// every CardType member to be present — adding a member to CardType without adding it here
+// is a compile error, so ALL_CARD_TYPES can never silently drift from the union (unlike a
+// hand-maintained array literal, which the compiler would accept as a partial subset).
+// Order is arbitrary — draw selection is uniform random over this list, filtered to exclude
+// types already in the drawing hand.
+const CARD_TYPE_PRESENCE: Record<CardType, true> = {
+  freeze: true,
+  push: true,
+  pull: true,
+  timerIncrease: true,
+  skip: true,
+};
+const ALL_CARD_TYPES: CardType[] = Object.keys(CARD_TYPE_PRESENCE) as CardType[];
 
 interface PlayerState {
   userId: string;

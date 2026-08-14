@@ -2,9 +2,20 @@
 // Shared match-state interfaces and gameplay constants for the
 // bomb_realtime_match handler. Authoritative server types only — these are the
 // single source of truth for state shape (mirrored client-side in Phase 3).
-// Every card type that can be drawn (Feature 2.1). Order is arbitrary — draw selection is
-// uniform random over this list, filtered to exclude types already in the drawing hand.
-var ALL_CARD_TYPES = ["freeze", "push", "pull", "timerIncrease", "skip"];
+// Every card type that can be drawn (Feature 2.1), keyed as a Record so TypeScript requires
+// every CardType member to be present — adding a member to CardType without adding it here
+// is a compile error, so ALL_CARD_TYPES can never silently drift from the union (unlike a
+// hand-maintained array literal, which the compiler would accept as a partial subset).
+// Order is arbitrary — draw selection is uniform random over this list, filtered to exclude
+// types already in the drawing hand.
+var CARD_TYPE_PRESENCE = {
+    freeze: true,
+    push: true,
+    pull: true,
+    timerIncrease: true,
+    skip: true,
+};
+var ALL_CARD_TYPES = Object.keys(CARD_TYPE_PRESENCE);
 // Gameplay constants — no magic numbers (CODING_STANDARDS).
 var BOARD_SIZE = 40;
 var MAX_PLAYERS = 4;
@@ -117,10 +128,17 @@ function broadcastMatchState(dispatcher, state) {
 // onto player.handCards in place — matching every other array mutation in this file
 // (buildTurnOrder's `state.turnOrderUserIds = order`, matchLeave's `matchState.players =
 // ...filter(...)`), none of which mutate a state-provided array in place either.
-function drawCardsToFillHand(player) {
+function drawCardsToFillHand(player, logger) {
     var hand = player.handCards.slice();
     while (hand.length < MAX_HAND_CARDS) {
         var available = ALL_CARD_TYPES.filter(function (c) { return hand.indexOf(c) < 0; });
+        if (available.length === 0) {
+            // MAX_HAND_CARDS >= ALL_CARD_TYPES.length: the no-duplicates pool is exhausted before
+            // the hand is full. Stop topping off rather than pushing undefined (CODING_STANDARDS:
+            // server errors log and return, never throw).
+            logger.error("drawCardsToFillHand: card pool exhausted for user %s (hand size %d, MAX_HAND_CARDS %d)", player.userId, hand.length, MAX_HAND_CARDS);
+            break;
+        }
         var pick = available[Math.floor(Math.random() * available.length)];
         hand.push(pick);
     }
@@ -170,7 +188,7 @@ function buildTurnOrder(players) {
 function startMatch(state, logger, dispatcher) {
     for (var i = 0; i < state.players.length; i++) {
         state.players[i].currentTile = (i * SPAWN_STRIDE) % BOARD_SIZE;
-        drawCardsToFillHand(state.players[i]);
+        drawCardsToFillHand(state.players[i], logger);
     }
     var order = buildTurnOrder(state.players);
     var firstTurn = order[0];
@@ -453,7 +471,7 @@ function handleRollDice(state, senderId, logger, dispatcher) {
         // Feature 2.1 — start-of-turn top-off for the player whose turn is now starting.
         var nextPlayer = findPlayer(state, nextTurn);
         if (nextPlayer) {
-            drawCardsToFillHand(nextPlayer);
+            drawCardsToFillHand(nextPlayer, logger);
         }
     }
     else if (!matchEnded) {
