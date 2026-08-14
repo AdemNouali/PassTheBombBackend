@@ -180,13 +180,28 @@ Until now the bomb stayed put on whoever was holding it, no matter who walked pa
 
 ---
 
+### Feature 1.8 — Turn Advancement ✅ (Done & approved)
+
+Up to now, a player who lost connection right as their turn came up would just sit there, stuck, with nobody able to move past them. This feature makes turn-passing smarter about the messy realities of real players — dropped connections, and (looking ahead) frozen players.
+
+- 🔌 **Disconnected players don't hold up the game** — if it's about to be someone's turn but they've lost connection, the game **skips straight past them** to the next player who's actually there, instead of the match stalling on an empty seat.
+- 🧊 **A frozen player's turn quietly passes** — this lays the groundwork for the upcoming Freeze power card: when a frozen player's turn comes up, it's **used up with no roll and no move** (the countdown doesn't budge), their frozen status **clears**, and the turn moves straight on to the next player.
+- 🔁 **Reconnecting puts you right back in line** — a player who drops and rejoins mid-game is **eligible for their very next normal turn** again, no different from anyone else at the table.
+- 🎯 **Nothing else about turn order changes** — the seating order itself is still fixed for the whole match; this feature only decides who's actually *ready* to take the turn when it comes around.
+
+> In plain words: **the game keeps moving even when a player isn't** — a dropped connection no longer freezes everyone else's fun, and reconnecting slots you right back into the rotation.
+>
+> *Honest note:* nothing in the game can actually freeze a player yet — that's the Freeze power card, still to come in Phase 2 — so today this only shows up as the disconnect-skip behavior. The turn-consuming logic for frozen players is already built and fully tested, just waiting for the card that triggers it.
+
+---
+
 ## 🔍 How we make sure it actually works
 
 We don't just hope it works — we **prove it**, with two kinds of automated testing that re-run every time anything changes:
 
-- 🧪 **Rules checks** — around **490 quick checks** that run the game's rules through every situation we could think of: normal play, awkward timing, people leaving at the worst possible moment, two games running at the same time, dice rolls and movement, handing out the bomb, the countdown ticking down, explosions going off mid-walk (including the nastiest corner cases, like walking onto the holder's tile at the exact moment of the blast), quick-play matchmaking, the bomb passing between players (including chained handoffs in a single move and the tie-break when several players share a tile), and deliberately "bad" or cheating messages.
-- 🌐 **Real-server play-throughs** — around **220 tests** that **start the actual game server and act like real players** on real connections: joining, readying up, starting a match, rolling and moving, getting the bomb on a rolled six, riding the countdown all the way down to the **explosion**, playing on after a player is eliminated, losing connection and rejoining mid-game, quick-play find-or-create matching, the bomb passing between players on real (unpredictable) dice rolls, and trying to do things they shouldn't. This includes a **single start-to-finish play-through**: one match of four players that walks through *everything built so far in order*, from creating the room all the way to the bomb going off.
-- ✅ **Everything passes** — over **700 checks in total**, with **zero crashes and zero errors**.
+- 🧪 **Rules checks** — around **510 quick checks** that run the game's rules through every situation we could think of: normal play, awkward timing, people leaving at the worst possible moment, two games running at the same time, dice rolls and movement, handing out the bomb, the countdown ticking down, explosions going off mid-walk (including the nastiest corner cases, like walking onto the holder's tile at the exact moment of the blast), quick-play matchmaking, the bomb passing between players (including chained handoffs in a single move and the tie-break when several players share a tile), turn order correctly skipping disconnected and frozen players, and deliberately "bad" or cheating messages.
+- 🌐 **Real-server play-throughs** — around **210 tests** that **start the actual game server and act like real players** on real connections: joining, readying up, starting a match, rolling and moving, getting the bomb on a rolled six, riding the countdown all the way down to the **explosion**, playing on after a player is eliminated, losing connection and rejoining mid-game (including having a disconnected player's turn skipped and a reconnected player slotting right back into rotation), quick-play find-or-create matching, the bomb passing between players on real (unpredictable) dice rolls, and trying to do things they shouldn't. This includes a **single start-to-finish play-through**: one match of four players that walks through *everything built so far in order*, from creating the room all the way to the bomb going off.
+- ✅ **Everything passes** — over **720 checks in total**, with **zero crashes and zero errors**.
 - 🔁 **Every feature re-tests the whole game** — from now on, adding a new feature re-runs the **entire history of features from the very first one**, not just the new part. This immediately catches anything a new feature might accidentally change about older behaviour — and it already did more than once: adding the countdown revealed an out-of-date check from an earlier feature, and adding bomb-passing revealed several older checks that had quietly assumed the bomb-holder could never change — all fixed on the spot rather than papered over.
 - 🔧 **We actively hunt for problems** — during review we **found and fixed several real issues before any player could ever hit them**: a moment where a game could briefly accept more than 4 players, leftover empty rooms, making sure a single bad message can **never** crash a game in progress, and guaranteeing a dice roll **can't be triggered twice or leave the game half-finished** even if the network stumbles mid-move.
 
@@ -208,13 +223,14 @@ Where we are in the overall journey:
 | **1.6 — The explosion** | The bomb going off the instant the countdown hits zero, eliminating whoever's holding it — and returning into play on the next rolled six | ✅ **Done** |
 | **1.6c — Quick play** | Ask to play and get matched into an open game automatically, no room code needed | ✅ **Done** |
 | **1.7 — Passing the bomb** | The bomb changes hands as players cross paths while moving | ✅ **Done** |
-| 1.8–1.9 — Turns & winning | Turn flow refinements, declaring a winner | ⬜ Planned |
+| **1.8 — Turn advancement** | Disconnected/frozen players don't stall the rotation; reconnecting slots you back in | ✅ **Done** |
+| 1.9 — Winning | Declaring a winner (or a draw) | ⬜ Planned |
 | **Phase 2 — Power cards** | Freeze, push, pull, add-time, dodge | ⬜ Planned |
 | **Phase 3 — The playable app** | The actual game players see and touch (Unity) | ⬜ Planned |
 | **Phase 4 — Polish** | Art, sound, effects, performance | ⬜ Planned |
 | **Phase 5 — Online & robustness** | Matchmaking, private rooms, reliability | ⬜ Planned |
 
-We're moving through **Stage 1**, building the rock-solid foundation first — the **waiting room**, **starting a match with a fair turn order**, **rolling dice and moving around the board**, **handing out the bomb**, **the countdown ticking down**, **the explosion itself** (with the bomb returning into play on the next six), **quick play** (finding an open game automatically), and now **the bomb actually passing between players** are done. The rest of the "fun stuff" (turn flow polish, declaring the winner, cards, visuals) sits on top of this groundwork.
+We're moving through **Stage 1**, building the rock-solid foundation first — the **waiting room**, **starting a match with a fair turn order**, **rolling dice and moving around the board**, **handing out the bomb**, **the countdown ticking down**, **the explosion itself** (with the bomb returning into play on the next six), **quick play** (finding an open game automatically), **the bomb actually passing between players**, and now **turn advancement handling disconnects and (soon) frozen players** are done. The rest of the "fun stuff" (declaring the winner, cards, visuals) sits on top of this groundwork.
 
 ---
 
