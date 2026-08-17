@@ -146,6 +146,7 @@ function startMatch(state: MatchState, logger: nkruntime.Logger, dispatcher: nkr
   for (let i = 0; i < state.players.length; i++) {
     state.players[i].currentTile = (i * SPAWN_STRIDE) % BOARD_SIZE;
     drawCardsToFillHand(state.players[i], logger);
+    state.players[i].hasUsedCardThisTurn = false; // Feature 2.2 — fresh per-turn card allowance
   }
   const order = buildTurnOrder(state.players);
   const firstTurn = order[0];
@@ -461,6 +462,7 @@ function handleRollDice(state: MatchState, senderId: string, logger: nkruntime.L
     const nextPlayer = findPlayer(state, nextTurn);
     if (nextPlayer) {
       drawCardsToFillHand(nextPlayer, logger);
+      nextPlayer.hasUsedCardThisTurn = false; // Feature 2.2 — fresh per-turn card allowance
     }
   } else if (!matchEnded) {
     // The roller is absent from a corrupt turnOrderUserIds. Leave the turn unchanged rather
@@ -495,6 +497,66 @@ function handleRollDice(state: MatchState, senderId: string, logger: nkruntime.L
     broadcastTurnChanged(dispatcher, nextTurn);
     broadcastMatchState(dispatcher, state);
   }
+}
+
+// --- Card use (Feature 2.2) ---------------------------------------------------
+
+// Outbound opcode 5. The resulting authoritative state (hand contents, isFrozen, etc.)
+// is delivered by the matchState (opcode 1) broadcast that follows, same pattern as
+// diceResult/bombExploded.
+function broadcastCardUsed(dispatcher: nkruntime.MatchDispatcher, cardType: CardType, actorId: string, targetId: string): void {
+  dispatcher.broadcastMessage(
+    OP_CARD_USED,
+    JSON.stringify({ type: "cardUsed", cardType: cardType, actorId: actorId, targetId: targetId }),
+  );
+}
+
+// Inbound opcode 11. Validates then applies a card effect; rejects with no state
+// mutation and no broadcast on any failure (matches handleRollDice/handleReady). Only
+// "freeze" is implemented in Feature 2.2 — the other CardType values are rejected here
+// the same way an unheld card would be, since drawCardsToFillHand can already deal them
+// but no effect exists yet for them.
+function handleUseCard(state: MatchState, senderId: string, cardType: CardType, targetId: string, logger: nkruntime.Logger, dispatcher: nkruntime.MatchDispatcher): void {
+  if (state.phase !== "playing") {
+    return; // cards are only valid mid-match
+  }
+  if (senderId !== state.currentTurnUserId) {
+    return; // only the current-turn player may use a card (GDD §7 step 2)
+  }
+  const sender = findPlayer(state, senderId);
+  if (!sender || !sender.isAlive) {
+    return; // eliminated players cannot use cards
+  }
+  if (sender.hasUsedCardThisTurn) {
+    return; // GDD §7 — one Power Card per turn
+  }
+  if (cardType !== "freeze") {
+    return; // only Freeze is implemented so far (Features 2.3-2.6 add the rest)
+  }
+  if (sender.handCards.indexOf(cardType) < 0) {
+    return; // sender does not hold this card
+  }
+  if (targetId === senderId) {
+    return; // GDD §9.1 — freeze targets "any other player", never self
+  }
+  const target = findPlayer(state, targetId);
+  if (!target || !target.isAlive) {
+    return; // target must be an alive participant
+  }
+
+  target.isFrozen = true;
+  // Rebuild wholesale rather than splice in place — handCards is an array nested inside
+  // a state-provided player object (CODING_STANDARDS "Array Fields Nested Inside State").
+  sender.handCards = sender.handCards.filter((c) => c !== cardType);
+  sender.hasUsedCardThisTurn = true;
+  state.lastUpdated = Date.now();
+
+  logger.info(
+    "bomb_realtime_match: player " + senderId + " used " + cardType + " on " + targetId,
+  );
+
+  broadcastCardUsed(dispatcher, cardType, senderId, targetId);
+  broadcastMatchState(dispatcher, state);
 }
 
 // --- Lifecycle handlers ------------------------------------------------------
@@ -576,6 +638,7 @@ const matchJoin: nkruntime.MatchJoinFunction = (ctx, logger, nk, dispatcher, tic
       handCards: [],
       connected: true,
       ready: false,
+      hasUsedCardThisTurn: false,
     };
     matchState.players.push(player);
     logger.info("bomb_realtime_match: player joined " + presence.userId);
@@ -646,8 +709,16 @@ const matchLoop: nkruntime.MatchLoopFunction = (ctx, logger, nk, dispatcher, tic
           // Feature 1.3 — current-turn player rolls & moves; the turn then auto-advances.
           handleRollDice(matchState, message.sender.userId, logger, dispatcher);
           break;
+        case OP_USE_CARD: {
+          // Feature 2.2 — decode { type: "useCard", cardType, targetId } (CLIENT_ARCHITECTURE.md).
+          // A malformed payload throws JSON.parse's error, which the surrounding try/catch
+          // logs and swallows — matching this loop's "one bad message never breaks the match".
+          const payload = JSON.parse(nk.binaryToString(message.data)) as { cardType: CardType; targetId: string };
+          handleUseCard(matchState, message.sender.userId, payload.cardType, payload.targetId, logger, dispatcher);
+          break;
+        }
         default:
-          // useCard (11) lands in Phase 2, endTurn (12) reserved/unused.
+          // endTurn (12) reserved/unused.
           logger.warn(
             "bomb_realtime_match: unhandled opCode " + message.opCode + " from " + message.sender.userId,
           );

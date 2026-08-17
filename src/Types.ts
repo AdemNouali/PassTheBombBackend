@@ -31,6 +31,10 @@ interface PlayerState {
   handCards: CardType[]; // max MAX_HAND_CARDS items
   connected: boolean;
   ready: boolean; // lobby readiness; all-ready (+ >= MIN_PLAYERS_TO_START) starts the match
+  // One card per turn (GDD §7 "Use one Power Card"). Reset to false at every point a
+  // player's turn genuinely starts — the same call sites that already reset hand top-off
+  // (startMatch's per-player loop, handleRollDice's turn-advancement branch).
+  hasUsedCardThisTurn: boolean;
 }
 
 interface BombState {

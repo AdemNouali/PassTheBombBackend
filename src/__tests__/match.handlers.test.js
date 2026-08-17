@@ -102,7 +102,16 @@ function message(opCode, sender, obj) {
 // --- Handler drivers (thread state exactly like Nakama does) ------------------
 
 const CTX = {};
-const NK = {};
+// Mirrors strToAB above so tests can decode payloads exactly like the real Nakama
+// runtime's nk.binaryToString — needed as of Feature 2.2 (handleUseCard is the first
+// handler to decode message.data via JSON.parse(nk.binaryToString(...))).
+function abToStr(buf) {
+  const view = new Uint8Array(buf);
+  let s = "";
+  for (let i = 0; i < view.length; i++) s += String.fromCharCode(view[i]);
+  return s;
+}
+const NK = { binaryToString: abToStr };
 
 function init(logger) {
   return HANDLERS.matchInit(CTX, logger || makeLogger(), NK, {});
@@ -361,9 +370,12 @@ group("J. Reconnect allowed while match is in progress");
 }
 
 // --- K. matchLoop ignores still-unhandled opcodes (authority) ----------------
-// As of 1.3, opcode 10 (rollDice) is a handled route (see EE–KK). The remaining
-// inbound opcodes are still unhandled: 11 (useCard, Phase 2), 12 (endTurn, reserved),
-// and any garbage opcode. Each must warn and cause no state change / no broadcast.
+// As of 1.3, opcode 10 (rollDice) is a handled route (see EE–KK). As of 2.2, opcode 11
+// (useCard) is also handled (see the Feature 2.2 authority group) — it silently rejects
+// this lobby-phase message via handleUseCard's own phase check, not via this default
+// branch, so it no longer belongs in this "unhandled -> warn" list. The remaining
+// inbound opcodes are still unhandled: 12 (endTurn, reserved) and any garbage opcode.
+// Each must warn and cause no state change / no broadcast.
 group("K. matchLoop: still-unhandled opcodes cause NO state change (authority)");
 {
   let s = init().state;
@@ -373,7 +385,6 @@ group("K. matchLoop: still-unhandled opcodes cause NO state change (authority)")
   const disp = makeDispatcher();
   const logger = makeLogger();
   const msgs = [
-    message(11, presence("u1"), { type: "useCard", cardType: "freeze", targetId: "u2" }),
     message(12, presence("u1"), { type: "endTurn" }),
     message(99, presence("u2"), { type: "garbage" }),
   ];
@@ -381,7 +392,7 @@ group("K. matchLoop: still-unhandled opcodes cause NO state change (authority)")
   check("loop returns object (match alive)", r !== null);
   eq("state identical after unhandled opcodes", snap(r.state), before);
   eq("no broadcasts for unhandled opcodes", disp.broadcasts.length, 0);
-  eq("each unhandled message logged at warn", logger.logs.filter((l) => l.level === "warn").length, 3);
+  eq("each unhandled message logged at warn", logger.logs.filter((l) => l.level === "warn").length, 2);
 }
 
 // --- L. matchLoop termination (phase-aware) ----------------------------------
@@ -2283,6 +2294,208 @@ group("VVV. Turn-start top-off (integration): full hands are untouched; an empti
     eq("emptied hand topped back off to 2 cards on turn start", playerById(s, next).handCards.length, 2);
     check("topped-off hand has no duplicate", playerById(s, next).handCards[0] !== playerById(s, next).handCards[1]);
   }
+}
+
+// =============================================================================
+// Feature 2.2 — Freeze Card
+// =============================================================================
+
+function useCardMsg(userId, cardType, targetId) {
+  return message(context.OP_USE_CARD, presence(userId), { type: "useCard", cardType: cardType, targetId: targetId });
+}
+function applyUseCard(state, userId, cardType, targetId, disp, logger) {
+  const r = loop(state, [useCardMsg(userId, cardType, targetId)], 1, disp, logger);
+  return r ? r.state : state;
+}
+function cardUsedPayload(disp) {
+  const b = disp.broadcasts.find((x) => x.opcode === 5);
+  return b ? JSON.parse(b.data) : null;
+}
+
+group("WWW. handleUseCard: freeze happy path (effect, hand, flag, broadcasts)");
+{
+  let s = startedMatch(["u1", "u2"]);
+  const actor = s.currentTurnUserId;
+  const target = otherPlayer(s, actor);
+  playerById(s, actor).handCards = ["freeze", "push"];
+  eq("baseline: hasUsedCardThisTurn starts false", playerById(s, actor).hasUsedCardThisTurn, false);
+  const beforeUpdated = s.lastUpdated;
+
+  const disp = makeDispatcher();
+  s = applyUseCard(s, actor, "freeze", target, disp);
+
+  eq("target isFrozen set", playerById(s, target).isFrozen, true);
+  eq("freeze removed from actor's hand", playerById(s, actor).handCards, ["push"]);
+  eq("actor hasUsedCardThisTurn set", playerById(s, actor).hasUsedCardThisTurn, true);
+  check("lastUpdated advanced", s.lastUpdated >= beforeUpdated);
+
+  const cu = cardUsedPayload(disp);
+  check("cardUsed broadcast present", cu !== null);
+  eq("cardUsed type", cu.type, "cardUsed");
+  eq("cardUsed cardType", cu.cardType, "freeze");
+  eq("cardUsed actorId", cu.actorId, actor);
+  eq("cardUsed targetId", cu.targetId, target);
+
+  const opcodes = disp.broadcasts.map((b) => b.opcode);
+  eq("broadcast order: cardUsed(5) then matchState(1)", opcodes, [5, 1]);
+}
+
+group("XXX. One Power Card per turn (GDD §7): cap enforced and reset at next turn start");
+{
+  let s = startedMatch(["u1", "u2", "u3"]);
+  const order = s.turnOrderUserIds.slice();
+  const actor = s.currentTurnUserId; // === order[0]
+  const target = otherPlayer(s, actor);
+  playerById(s, actor).handCards = ["freeze", "timerIncrease"];
+
+  s = applyUseCard(s, actor, "freeze", target, makeDispatcher());
+  eq("first use succeeded", playerById(s, actor).hasUsedCardThisTurn, true);
+
+  const before = snap(s);
+  const disp2 = makeDispatcher();
+  s = applyUseCard(s, actor, "timerIncrease", target, disp2);
+  eq("second card use same turn: state unchanged", snap(s), before);
+  eq("second card use same turn: no broadcasts", disp2.broadcasts.length, 0);
+
+  // Cycle the full (deterministic) turn order back around to the actor — mirrors JJ's
+  // plain rotation. 3 rolls of at most 6 steps each can't approach BOMB_COUNTER_MIN (60),
+  // so no explosion/elimination risk here; RNG does not need to be forced.
+  s = applyRoll(s, order[0], makeDispatcher());
+  s = applyRoll(s, order[1], makeDispatcher());
+  s = applyRoll(s, order[2], makeDispatcher());
+  eq("wrapped back to actor's turn", s.currentTurnUserId, actor);
+  eq("hasUsedCardThisTurn reset when the actor's turn starts again", playerById(s, actor).hasUsedCardThisTurn, false);
+}
+
+group("YYY. Authority: useCard rejection matrix (no state change, no broadcast)");
+{
+  // Not the sender's turn.
+  {
+    let s = startedMatch(["u1", "u2"]);
+    const actor = s.currentTurnUserId;
+    const other = otherPlayer(s, actor);
+    playerById(s, other).handCards = ["freeze"];
+    const before = snap(s);
+    const disp = makeDispatcher();
+    s = applyUseCard(s, other, "freeze", actor, disp);
+    eq("non-turn user: state unchanged", snap(s), before);
+    eq("non-turn user: no broadcasts", disp.broadcasts.length, 0);
+  }
+  // Wrong phase: lobby.
+  {
+    let s = init().state;
+    s = join(s, [presence("u1")]);
+    s = join(s, [presence("u2")]);
+    playerById(s, "u1").handCards = ["freeze"];
+    const before = snap(s);
+    const disp = makeDispatcher();
+    s = applyUseCard(s, "u1", "freeze", "u2", disp);
+    eq("lobby phase: state unchanged", snap(s), before);
+    eq("lobby phase: no broadcasts", disp.broadcasts.length, 0);
+  }
+  // Wrong phase: ended.
+  {
+    let s = startedMatch(["u1", "u2"]);
+    s.phase = "ended";
+    const actor = s.currentTurnUserId;
+    playerById(s, actor).handCards = ["freeze"];
+    const before = snap(s);
+    const disp = makeDispatcher();
+    s = applyUseCard(s, actor, "freeze", otherPlayer(s, actor), disp);
+    eq("ended phase: state unchanged", snap(s), before);
+    eq("ended phase: no broadcasts", disp.broadcasts.length, 0);
+  }
+  // Eliminated sender.
+  {
+    let s = startedMatch(["u1", "u2"]);
+    const actor = s.currentTurnUserId;
+    const target = otherPlayer(s, actor);
+    playerById(s, actor).handCards = ["freeze"];
+    playerById(s, actor).isAlive = false; // force-eliminate (nothing does this in 2.2)
+    const before = snap(s);
+    const disp = makeDispatcher();
+    s = applyUseCard(s, actor, "freeze", target, disp);
+    eq("dead sender: state unchanged", snap(s), before);
+    eq("dead sender: no broadcasts", disp.broadcasts.length, 0);
+  }
+  // Sender does not hold the card.
+  {
+    let s = startedMatch(["u1", "u2"]);
+    const actor = s.currentTurnUserId;
+    const target = otherPlayer(s, actor);
+    playerById(s, actor).handCards = ["push", "pull"]; // no freeze
+    const before = snap(s);
+    const disp = makeDispatcher();
+    s = applyUseCard(s, actor, "freeze", target, disp);
+    eq("card not held: state unchanged", snap(s), before);
+    eq("card not held: no broadcasts", disp.broadcasts.length, 0);
+  }
+  // Self-target.
+  {
+    let s = startedMatch(["u1", "u2"]);
+    const actor = s.currentTurnUserId;
+    playerById(s, actor).handCards = ["freeze"];
+    const before = snap(s);
+    const disp = makeDispatcher();
+    s = applyUseCard(s, actor, "freeze", actor, disp);
+    eq("self-target: state unchanged", snap(s), before);
+    eq("self-target: no broadcasts", disp.broadcasts.length, 0);
+  }
+  // Target does not exist.
+  {
+    let s = startedMatch(["u1", "u2"]);
+    const actor = s.currentTurnUserId;
+    playerById(s, actor).handCards = ["freeze"];
+    const before = snap(s);
+    const disp = makeDispatcher();
+    s = applyUseCard(s, actor, "freeze", "ghost-user", disp);
+    eq("nonexistent target: state unchanged", snap(s), before);
+    eq("nonexistent target: no broadcasts", disp.broadcasts.length, 0);
+  }
+  // Target already eliminated.
+  {
+    let s = startedMatch(["u1", "u2", "u3"]);
+    const actor = s.currentTurnUserId;
+    const target = otherPlayer(s, actor);
+    playerById(s, actor).handCards = ["freeze"];
+    playerById(s, target).isAlive = false;
+    const before = snap(s);
+    const disp = makeDispatcher();
+    s = applyUseCard(s, actor, "freeze", target, disp);
+    eq("dead target: state unchanged", snap(s), before);
+    eq("dead target: no broadcasts", disp.broadcasts.length, 0);
+  }
+  // Unimplemented card type (Features 2.3-2.6 don't exist yet, but the pool can already
+  // deal them — Feature 2.1's ALL_CARD_TYPES covers all 5).
+  {
+    let s = startedMatch(["u1", "u2"]);
+    const actor = s.currentTurnUserId;
+    const target = otherPlayer(s, actor);
+    playerById(s, actor).handCards = ["push"];
+    const before = snap(s);
+    const disp = makeDispatcher();
+    s = applyUseCard(s, actor, "push", target, disp);
+    eq("unimplemented card type: state unchanged", snap(s), before);
+    eq("unimplemented card type: no broadcasts", disp.broadcasts.length, 0);
+  }
+}
+
+group("ZZZ. Integration: freeze actually skips the target's next turn end-to-end");
+{
+  let s = startedMatch(["u1", "u2"]);
+  const actor = s.currentTurnUserId;
+  const target = otherPlayer(s, actor);
+  playerById(s, actor).handCards = ["freeze"];
+  s = applyUseCard(s, actor, "freeze", target, makeDispatcher());
+  eq("target frozen", playerById(s, target).isFrozen, true);
+  eq("card use did not advance the turn", s.currentTurnUserId, actor);
+
+  // Actor rolls to end their own turn. With only 2 players, nextTurnUserId would
+  // normally hand off to `target` — but target is frozen, so their turn is consumed
+  // silently (flag cleared, no roll/move) and it wraps straight back to actor (GDD §7).
+  s = applyRoll(s, actor, makeDispatcher());
+  eq("target's frozen turn was consumed; turn returns to actor", s.currentTurnUserId, actor);
+  eq("target's isFrozen cleared by the consumed turn", playerById(s, target).isFrozen, false);
 }
 
 // =============================================================================
