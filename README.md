@@ -234,13 +234,30 @@ Before any card can actually *do* anything, players need cards in their hand to 
 
 ---
 
+### Feature 2.2 — Freeze Card ❄️ ✅ (Done & approved)
+
+With cards now in hand (Feature 2.1), this is the first one that actually **does** something: **the Freeze card**, the game's first taste of power-card chaos.
+
+- 🧊 **Freeze another player solid** — spend your Freeze card on any opponent, and their **very next turn is skipped entirely** — no roll, no move, the countdown doesn't budge for them. (The turn-skipping mechanism itself was already built and tested back in Feature 1.8 — this feature is what finally triggers it.)
+- 🃏 **One power card per turn** — you can use **at most one card before you roll**, same as a real turn at the table; trying to sneak in a second card the same turn is quietly refused.
+- ➡️ **Cards before dice, always** — a card has to be played **before** you roll; once you've rolled, your turn has moved on and any card message from you is ignored.
+- 🔄 **The used card is gone until your next turn** — it leaves your hand the moment you play it, and (per Feature 2.1) gets replaced with a fresh card the next time your turn comes around.
+- 🎯 **Has to target someone else** — you can't freeze yourself, and you can't target a player who's already out of the game.
+- 🛡️ **Still fully server-decided** — same as everything else, the server checks it's really your turn, that you actually hold the card, and that the target is valid, before anything happens. Anything else is silently ignored, with nothing changing and nobody notified.
+
+> In plain words: **power cards do something now.** Freeze someone at the start of your turn, and they lose their whole next turn — a first taste of the chaos the rest of the cards (push, pull, add-time, dodge) will bring in the features right after this one.
+>
+> *Honest note:* only **Freeze** is built so far — Push, Pull, Timer Increase, and Skip are each their own upcoming feature (2.3 through 2.6), built and tested one at a time, same as always.
+
+---
+
 ## 🔍 How we make sure it actually works
 
 We don't just hope it works — we **prove it**, with two kinds of automated testing that re-run every time anything changes:
 
-- 🧪 **Rules checks** — around **580 quick checks** that run the game's rules through every situation we could think of: normal play, awkward timing, people leaving at the worst possible moment, two games running at the same time, dice rolls and movement, handing out the bomb, the countdown ticking down, explosions going off mid-walk (including the nastiest corner cases, like walking onto the holder's tile at the exact moment of the blast), quick-play matchmaking, the bomb passing between players (including chained handoffs in a single move and the tie-break when several players share a tile), turn order correctly skipping disconnected and frozen players, a win or draw being declared the instant it's earned, and everyone being dealt a fair, duplicate-free hand of cards.
-- 🌐 **Real-server play-throughs** — around **370 tests** that **start the actual game server and act like real players** on real connections: joining, readying up, starting a match, rolling and moving, getting the bomb on a rolled six, riding the countdown all the way down to the **explosion**, playing on after a player is eliminated, losing connection and rejoining mid-game (including having a disconnected player's turn skipped and a reconnected player slotting right back into rotation), quick-play find-or-create matching, the bomb passing between players on real (unpredictable) dice rolls, a match ending correctly the instant only one player (or nobody) is left standing, every player's starting hand of cards arriving correctly over the real connection, and trying to do things they shouldn't. This includes a **single start-to-finish play-through**: one match of four players that walks through *everything built so far in order*, from creating the room all the way to the bomb going off.
-- ✅ **Everything passes** — over **950 checks in total**, with **zero crashes and zero errors**.
+- 🧪 **Rules checks** — around **620 quick checks** that run the game's rules through every situation we could think of: normal play, awkward timing, people leaving at the worst possible moment, two games running at the same time, dice rolls and movement, handing out the bomb, the countdown ticking down, explosions going off mid-walk (including the nastiest corner cases, like walking onto the holder's tile at the exact moment of the blast), quick-play matchmaking, the bomb passing between players (including chained handoffs in a single move and the tie-break when several players share a tile), turn order correctly skipping disconnected and frozen players, a win or draw being declared the instant it's earned, everyone being dealt a fair, duplicate-free hand of cards, and freezing an opponent — including the one-power-card-per-turn limit and every way a freeze attempt can be illegitimate.
+- 🌐 **Real-server play-throughs** — around **400 tests** that **start the actual game server and act like real players** on real connections: joining, readying up, starting a match, rolling and moving, getting the bomb on a rolled six, riding the countdown all the way down to the **explosion**, playing on after a player is eliminated, losing connection and rejoining mid-game (including having a disconnected player's turn skipped and a reconnected player slotting right back into rotation), quick-play find-or-create matching, the bomb passing between players on real (unpredictable) dice rolls, a match ending correctly the instant only one player (or nobody) is left standing, every player's starting hand of cards arriving correctly over the real connection, actually freezing another player and watching their next turn get skipped end-to-end, and trying to do things they shouldn't. This includes a **single start-to-finish play-through**: one match of four players that walks through *everything built so far in order*, from creating the room all the way to the bomb going off.
+- ✅ **Everything passes** — over **1,000 checks in total**, with **zero crashes and zero errors**.
 - 🔁 **Every feature re-tests the whole game** — from now on, adding a new feature re-runs the **entire history of features from the very first one**, not just the new part. This immediately catches anything a new feature might accidentally change about older behaviour — and it already did more than once: adding the countdown revealed an out-of-date check from an earlier feature, and adding bomb-passing revealed several older checks that had quietly assumed the bomb-holder could never change — all fixed on the spot rather than papered over.
 - 🔧 **We actively hunt for problems** — during review we **found and fixed several real issues before any player could ever hit them**: a moment where a game could briefly accept more than 4 players, leftover empty rooms, making sure a single bad message can **never** crash a game in progress, and guaranteeing a dice roll **can't be triggered twice or leave the game half-finished** even if the network stumbles mid-move.
 
@@ -265,7 +282,8 @@ Where we are in the overall journey:
 | **1.8 — Turn advancement** | Disconnected/frozen players don't stall the rotation; reconnecting slots you back in | ✅ **Done** |
 | **1.9 — Winning** | Declaring a winner (or a draw) the instant the match is decided | ✅ **Done** |
 | **2.1 — Cards in hand** | Every player dealt a full hand at match start, refilled automatically as it's used | ✅ **Done** |
-| **2.2–2.6 — Power cards** | The actual card powers: freeze, push, pull, add-time, dodge | ⬜ Planned |
+| **2.2 — Freeze card** | Freeze an opponent — their next turn is skipped entirely | ✅ **Done** |
+| **2.3–2.6 — Remaining power cards** | Push, pull, add-time, and dodge | ⬜ Planned |
 | **Phase 3 — The playable app** | The actual game players see and touch (Unity) | ⬜ Planned |
 | **Phase 4 — Polish** | Art, sound, effects, performance | ⬜ Planned |
 | **Phase 5 — Online & robustness** | Matchmaking, private rooms, reliability | ⬜ Planned |
