@@ -12,7 +12,7 @@
 //
 // Usage:  node tests/feature_2_2.live.mjs   (Nakama must be up on :7350 with the 2.2 bundle)
 
-import { authDevice, connect, rpc, joinMatch, sendData, waitForState, dataMessages, playerOf, makeAsserter, sleep, OP } from "./nakamaClient.mjs";
+import { authDevice, connect, rpc, joinMatch, sendData, waitForState, dataMessages, playerOf, makeAsserter, sleep, OP, startMatchWithCardCondition } from "./nakamaClient.mjs";
 
 const A = makeAsserter();
 const open = [];
@@ -38,19 +38,15 @@ async function main() {
   }
   const clientOf = (clients, uid) => clients.find((c) => c.userId === uid);
 
-  // Retries fresh matches (unique device ids per attempt, so no reconnect ambiguity)
-  // until `selectHolder` picks a client whose dealt hand contains `cardType`.
-  async function startMatchWithCardOn(namePrefix, n, cardType, selectHolder, maxAttempts = 40) {
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      const names = []; for (let i = 0; i < n; i++) names.push(namePrefix + "-a" + attempt + "-" + i);
-      const { matchId, clients, s } = await startMatch(names);
-      const holder = selectHolder(s, clients);
-      if (holder && playerOf(s, holder.userId).handCards.indexOf(cardType) !== -1) {
-        return { matchId, clients, s, holder };
-      }
-    }
-    throw new Error("could not deal '" + cardType + "' to the desired holder within " + maxAttempts + " attempts");
-  }
+  // Retries fresh matches (unique device ids per attempt, so no reconnect ambiguity) until
+  // `selectHolder`'s dealt hand contains (or, for the "without" variant, excludes) cardType.
+  // Shared with feature_2_3.live.mjs via nakamaClient.mjs (consolidated after a code-review
+  // finding — this file's own `startMatch` closure is passed in since device naming differs
+  // per test file).
+  const startMatchWithCardOn = (namePrefix, n, cardType, selectHolder, maxAttempts) =>
+    startMatchWithCardCondition(startMatch, namePrefix, n, cardType, selectHolder, true, maxAttempts);
+  const startMatchWithoutCardOn = (namePrefix, n, cardType, selectHolder, maxAttempts) =>
+    startMatchWithCardCondition(startMatch, namePrefix, n, cardType, selectHolder, false, maxAttempts);
   const actorHolder = (s, clients) => clientOf(clients, s.currentTurnUserId);
   const nonActorHolder = (s, clients) => clients.find((c) => c.userId !== s.currentTurnUserId);
 
@@ -160,7 +156,7 @@ async function main() {
   {
     // Retry until the current-turn player's dealt hand does NOT include "freeze" — sending
     // a freeze useCard from them must then be a clean reject.
-    const { matchId, clients, s, holder } = await startMatchWithCardOn("l5", 2, "push", actorHolder);
+    const { matchId, clients, s, holder } = await startMatchWithoutCardOn("l5", 2, "freeze", actorHolder);
     const target = clients.find((c) => c.userId !== holder.userId);
     A.check("setup: holder does not actually hold freeze", playerOf(s, holder.userId).handCards.indexOf("freeze") === -1);
     const statesBefore = holder.states.length;

@@ -98,6 +98,26 @@ export function dataMessages(c, opCode) {
 
 export const playerOf = (s, uid) => (s.players || []).find((p) => p.userId === uid) || null;
 
+// Card deals are real server RNG (Feature 2.1), so live tests that need a specific player
+// to hold (or NOT hold) a given card at match start retry fresh matches until the deal
+// lands right — used by feature_2_2.live.mjs and feature_2_3.live.mjs (previously two
+// near-identical copies per file; consolidated here after a code-review finding). `startMatch`
+// is the caller's own match-bootstrap closure (each test file names devices differently), so
+// it's passed in rather than owned by this shared helper. `shouldHold=true` retries until
+// `selectHolder`'s dealt hand CONTAINS cardType; `false` retries until it does NOT.
+export async function startMatchWithCardCondition(startMatch, namePrefix, n, cardType, selectHolder, shouldHold, maxAttempts = 40) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const names = []; for (let i = 0; i < n; i++) names.push(namePrefix + "-a" + attempt + "-" + i);
+    const { matchId, clients, s } = await startMatch(names);
+    const holder = selectHolder(s, clients);
+    const has = !!holder && playerOf(s, holder.userId).handCards.indexOf(cardType) !== -1;
+    if (holder && has === shouldHold) {
+      return { matchId, clients, s, holder };
+    }
+  }
+  throw new Error("could not deal a hand " + (shouldHold ? "WITH" : "WITHOUT") + " '" + cardType + "' to the desired holder within " + maxAttempts + " attempts");
+}
+
 export function makeAsserter() {
   const st = { pass: 0, fail: 0, failures: [], group: "" };
   const fail = (name, detail) => { st.fail++; st.failures.push("[" + st.group + "] " + name + (detail ? " — " + detail : "")); console.log("  ✗ " + name + (detail ? "  (" + detail + ")" : "")); };

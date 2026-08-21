@@ -374,6 +374,18 @@ function resolveBombTransfer(state: MatchState, mover: PlayerState): string | nu
   return null;
 }
 
+// Advances `mover` exactly one tile (wrapping, clockwise) and resolves any resulting bomb
+// transfer. The single "advance + transfer" primitive shared by dice movement
+// (handleRollDice, which layers its own counter-decrement/explosion check per step on top)
+// and card effects that reposition a player (Push — Feature 2.3; a code-review finding
+// flagged the two loops as independently-written duplicates of this exact pairing, which is
+// exactly the class of drift the Feature 1.7 postmortem warned about — extracted here so
+// both stay in lockstep, e.g. when Feature 2.6's skip flag extends resolveBombTransfer).
+function stepMove(state: MatchState, mover: PlayerState): void {
+  mover.currentTile = computeDestination(mover.currentTile, 1);
+  resolveBombTransfer(state, mover);
+}
+
 // Inbound opcode 10. The current-turn player rolls a server die (1–6) and walks that many
 // tiles clockwise ONE STEP AT A TIME (Feature 1.6 — GDD §8). Per step: advance the tile,
 // resolve any bomb transfer (Feature 1.7), then — if the bomb was active before this roll —
@@ -419,9 +431,8 @@ function handleRollDice(state: MatchState, senderId: string, logger: nkruntime.L
   let explosion: ExplosionResult | null = null;
   let stepsTaken = 0;
   for (let step = 0; step < value; step++) {
-    player.currentTile = computeDestination(player.currentTile, 1);
+    stepMove(state, player);
     stepsTaken++;
-    resolveBombTransfer(state, player);
     // The > FLOOR guard keeps the counter from ever going below 0, even from a state a
     // future bug might corrupt — an active bomb never rests at 0 through this handler.
     if (wasActive && state.bomb.counterValue > BOMB_COUNTER_FLOOR) {
@@ -511,11 +522,22 @@ function broadcastCardUsed(dispatcher: nkruntime.MatchDispatcher, cardType: Card
   );
 }
 
+// Moves `target` forward exactly PUSH_PULL_STEPS tiles via stepMove (advance + bomb
+// transfer per step — shared with dice movement). Deliberately does NOT touch
+// bomb.counterValue and can never trigger an explosion — a push is connected to bomb
+// TRANSFER only (user ruling 2026-08-17, supersedes the original GDD §9.2 "counter
+// decreases by 5" text).
+function applyPush(state: MatchState, target: PlayerState): void {
+  for (let step = 0; step < PUSH_PULL_STEPS; step++) {
+    stepMove(state, target);
+  }
+}
+
 // Inbound opcode 11. Validates then applies a card effect; rejects with no state
-// mutation and no broadcast on any failure (matches handleRollDice/handleReady). Only
-// "freeze" is implemented in Feature 2.2 — the other CardType values are rejected here
-// the same way an unheld card would be, since drawCardsToFillHand can already deal them
-// but no effect exists yet for them.
+// mutation and no broadcast on any failure (matches handleRollDice/handleReady).
+// "freeze" (2.2) and "push" (2.3) are implemented — the other CardType values are
+// rejected here the same way an unheld card would be, since drawCardsToFillHand can
+// already deal them but no effect exists yet for them.
 function handleUseCard(state: MatchState, senderId: string, cardType: CardType, targetId: string, logger: nkruntime.Logger, dispatcher: nkruntime.MatchDispatcher): void {
   if (state.phase !== "playing") {
     return; // cards are only valid mid-match
@@ -530,21 +552,25 @@ function handleUseCard(state: MatchState, senderId: string, cardType: CardType, 
   if (sender.hasUsedCardThisTurn) {
     return; // GDD §7 — one Power Card per turn
   }
-  if (cardType !== "freeze") {
-    return; // only Freeze is implemented so far (Features 2.3-2.6 add the rest)
+  if (cardType !== "freeze" && cardType !== "push") {
+    return; // only Freeze/Push are implemented so far (Features 2.4-2.6 add the rest)
   }
   if (sender.handCards.indexOf(cardType) < 0) {
     return; // sender does not hold this card
   }
   if (targetId === senderId) {
-    return; // GDD §9.1 — freeze targets "any other player", never self
+    return; // GDD §9.1/§9.2 — both freeze and push target "any other player", never self
   }
   const target = findPlayer(state, targetId);
   if (!target || !target.isAlive) {
     return; // target must be an alive participant
   }
 
-  target.isFrozen = true;
+  if (cardType === "freeze") {
+    target.isFrozen = true;
+  } else {
+    applyPush(state, target);
+  }
   // Rebuild wholesale rather than splice in place — handCards is an array nested inside
   // a state-provided player object (CODING_STANDARDS "Array Fields Nested Inside State").
   sender.handCards = sender.handCards.filter((c) => c !== cardType);
