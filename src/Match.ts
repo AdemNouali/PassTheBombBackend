@@ -189,10 +189,14 @@ function handleReady(state: MatchState, senderId: string, logger: nkruntime.Logg
 
 // --- Dice roll & movement (Feature 1.3) --------------------------------------
 
-// Pure: destination tile after moving `roll` steps clockwise from `fromTile`, wrapping
-// at BOARD_SIZE. Inputs are bounded (tile 0..39, roll 1..6) so the sum is always positive.
-function computeDestination(fromTile: number, roll: number): number {
-  return (fromTile + roll) % BOARD_SIZE;
+// Pure: destination tile after moving `delta` tiles from `fromTile`, wrapping at
+// BOARD_SIZE in either direction. Dice movement always calls this with a positive
+// `roll` where the sum can't go negative; Pull (Feature 2.4) calls stepMove with
+// direction -1, so the double-mod form is needed to keep a negative delta wrapping
+// to BOARD_SIZE-1 instead of JS's negative-remainder behavior (e.g. tile 0 - 1 must
+// land on 39, not -1).
+function computeDestination(fromTile: number, delta: number): number {
+  return ((fromTile + delta) % BOARD_SIZE + BOARD_SIZE) % BOARD_SIZE;
 }
 
 // The userId of the next eligible player after `currentUserId` in turnOrderUserIds —
@@ -374,15 +378,17 @@ function resolveBombTransfer(state: MatchState, mover: PlayerState): string | nu
   return null;
 }
 
-// Advances `mover` exactly one tile (wrapping, clockwise) and resolves any resulting bomb
-// transfer. The single "advance + transfer" primitive shared by dice movement
-// (handleRollDice, which layers its own counter-decrement/explosion check per step on top)
-// and card effects that reposition a player (Push — Feature 2.3; a code-review finding
-// flagged the two loops as independently-written duplicates of this exact pairing, which is
-// exactly the class of drift the Feature 1.7 postmortem warned about — extracted here so
-// both stay in lockstep, e.g. when Feature 2.6's skip flag extends resolveBombTransfer).
-function stepMove(state: MatchState, mover: PlayerState): void {
-  mover.currentTile = computeDestination(mover.currentTile, 1);
+// Advances `mover` exactly one tile (wrapping) and resolves any resulting bomb transfer.
+// `direction` is +1 (clockwise — dice movement, Push) or -1 (counter-clockwise — Pull,
+// Feature 2.4; GDD §3's sole exception to clockwise-only movement). The single
+// "advance + transfer" primitive shared by dice movement (handleRollDice, which layers its
+// own counter-decrement/explosion check per step on top) and card effects that reposition a
+// player (Push — Feature 2.3, Pull — Feature 2.4; a code-review finding on 2.3 flagged
+// independently-written duplicate loops as exactly the class of drift the Feature 1.7
+// postmortem warned about — extracted here so all three stay in lockstep, e.g. when
+// Feature 2.6's skip flag extends resolveBombTransfer).
+function stepMove(state: MatchState, mover: PlayerState, direction: 1 | -1 = 1): void {
+  mover.currentTile = computeDestination(mover.currentTile, direction);
   resolveBombTransfer(state, mover);
 }
 
@@ -522,22 +528,27 @@ function broadcastCardUsed(dispatcher: nkruntime.MatchDispatcher, cardType: Card
   );
 }
 
-// Moves `target` forward exactly PUSH_PULL_STEPS tiles via stepMove (advance + bomb
-// transfer per step — shared with dice movement). Deliberately does NOT touch
-// bomb.counterValue and can never trigger an explosion — a push is connected to bomb
-// TRANSFER only (user ruling 2026-08-17, supersedes the original GDD §9.2 "counter
-// decreases by 5" text).
-function applyPush(state: MatchState, target: PlayerState): void {
+// Moves `target` exactly PUSH_PULL_STEPS tiles via stepMove (advance + bomb transfer per
+// step — shared with dice movement): direction +1 for Push (clockwise), -1 for Pull
+// (counter-clockwise, wrapping 0 -> 39). Deliberately does NOT touch bomb.counterValue and
+// can never trigger an explosion for either card — both are connected to bomb TRANSFER
+// only (Push: user ruling 2026-08-17; Pull: ruling extended 2026-08-21 — both supersede
+// their original GDD §9.2/§9.3 "counter decreases by 5" text). A single parameterized
+// helper rather than two near-identical loops on purpose — Push/Pull as separate functions
+// was flagged in code review as exactly the "independently-written duplicate loop" drift
+// the Feature 1.7 postmortem warned about (the same reasoning that already produced the
+// shared stepMove primitive one level down).
+function applyPushPull(state: MatchState, target: PlayerState, direction: 1 | -1): void {
   for (let step = 0; step < PUSH_PULL_STEPS; step++) {
-    stepMove(state, target);
+    stepMove(state, target, direction);
   }
 }
 
 // Inbound opcode 11. Validates then applies a card effect; rejects with no state
 // mutation and no broadcast on any failure (matches handleRollDice/handleReady).
-// "freeze" (2.2) and "push" (2.3) are implemented — the other CardType values are
-// rejected here the same way an unheld card would be, since drawCardsToFillHand can
-// already deal them but no effect exists yet for them.
+// "freeze" (2.2), "push" (2.3), and "pull" (2.4) are implemented — the other CardType
+// values are rejected here the same way an unheld card would be, since drawCardsToFillHand
+// can already deal them but no effect exists yet for them.
 function handleUseCard(state: MatchState, senderId: string, cardType: CardType, targetId: string, logger: nkruntime.Logger, dispatcher: nkruntime.MatchDispatcher): void {
   if (state.phase !== "playing") {
     return; // cards are only valid mid-match
@@ -552,14 +563,14 @@ function handleUseCard(state: MatchState, senderId: string, cardType: CardType, 
   if (sender.hasUsedCardThisTurn) {
     return; // GDD §7 — one Power Card per turn
   }
-  if (cardType !== "freeze" && cardType !== "push") {
-    return; // only Freeze/Push are implemented so far (Features 2.4-2.6 add the rest)
+  if (cardType !== "freeze" && cardType !== "push" && cardType !== "pull") {
+    return; // only Freeze/Push/Pull are implemented so far (2.5-2.6 add the rest)
   }
   if (sender.handCards.indexOf(cardType) < 0) {
     return; // sender does not hold this card
   }
   if (targetId === senderId) {
-    return; // GDD §9.1/§9.2 — both freeze and push target "any other player", never self
+    return; // GDD §9.1/§9.2/§9.3 — freeze/push/pull all target "any other player", never self
   }
   const target = findPlayer(state, targetId);
   if (!target || !target.isAlive) {
@@ -568,8 +579,10 @@ function handleUseCard(state: MatchState, senderId: string, cardType: CardType, 
 
   if (cardType === "freeze") {
     target.isFrozen = true;
+  } else if (cardType === "push") {
+    applyPushPull(state, target, 1);
   } else {
-    applyPush(state, target);
+    applyPushPull(state, target, -1);
   }
   // Rebuild wholesale rather than splice in place — handCards is an array nested inside
   // a state-provided player object (CODING_STANDARDS "Array Fields Nested Inside State").

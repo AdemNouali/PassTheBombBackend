@@ -2465,17 +2465,18 @@ group("YYY. Authority: useCard rejection matrix (no state change, no broadcast)"
     eq("dead target: state unchanged", snap(s), before);
     eq("dead target: no broadcasts", disp.broadcasts.length, 0);
   }
-  // Unimplemented card type (Features 2.4-2.6 don't exist yet, but the pool can already
+  // Unimplemented card type (Features 2.5-2.6 don't exist yet, but the pool can already
   // deal them — Feature 2.1's ALL_CARD_TYPES covers all 5). "push" was this test's example
-  // through Feature 2.2 but is now implemented (2.3) — "pull" takes its place.
+  // through 2.2 (superseded by 2.3), then "pull" through 2.3 (superseded by 2.4) —
+  // "timerIncrease" takes its place now.
   {
     let s = startedMatch(["u1", "u2"]);
     const actor = s.currentTurnUserId;
     const target = otherPlayer(s, actor);
-    playerById(s, actor).handCards = ["pull"];
+    playerById(s, actor).handCards = ["timerIncrease"];
     const before = snap(s);
     const disp = makeDispatcher();
-    s = applyUseCard(s, actor, "pull", target, disp);
+    s = applyUseCard(s, actor, "timerIncrease", target, disp);
     eq("unimplemented card type: state unchanged", snap(s), before);
     eq("unimplemented card type: no broadcasts", disp.broadcasts.length, 0);
   }
@@ -2766,6 +2767,280 @@ group("EEEE. Authority: a crafted 'steps' field is ignored — server always mov
     playerById(s, target).currentTile, context.computeDestination(startTile, context.PUSH_PULL_STEPS));
   check("card use still succeeded (extra fields are simply ignored, not rejected)",
     playerById(s, actor).handCards.indexOf("push") < 0);
+}
+
+// =============================================================================
+// Feature 2.4 — Pull Card
+// =============================================================================
+
+group("FFFF. handleUseCard: pull happy path (movement backward + wrap, hand, flag, broadcasts)");
+{
+  let s = startedMatch(["u1", "u2"]);
+  const actor = s.currentTurnUserId;
+  const target = otherPlayer(s, actor);
+  playerById(s, actor).handCards = ["pull", "freeze"];
+  const startTile = playerById(s, target).currentTile;
+  const actorStartTile = playerById(s, actor).currentTile;
+
+  const disp = makeDispatcher();
+  s = applyUseCard(s, actor, "pull", target, disp);
+
+  eq("target moved backward exactly PUSH_PULL_STEPS (wrapping)",
+    playerById(s, target).currentTile, context.computeDestination(startTile, -context.PUSH_PULL_STEPS));
+  eq("pull removed from actor's hand", playerById(s, actor).handCards, ["freeze"]);
+  eq("actor hasUsedCardThisTurn set", playerById(s, actor).hasUsedCardThisTurn, true);
+  eq("actor did not move", playerById(s, actor).currentTile, actorStartTile);
+
+  const cu = cardUsedPayload(disp);
+  check("cardUsed broadcast present", cu !== null);
+  eq("cardUsed cardType", cu.cardType, "pull");
+  eq("cardUsed actorId", cu.actorId, actor);
+  eq("cardUsed targetId", cu.targetId, target);
+
+  eq("no diceResult (opcode 4) for a card-driven pull", disp.broadcasts.filter((b) => b.opcode === 4).length, 0);
+  eq("no bombExploded (opcode 2) — bomb was never armed here", disp.broadcasts.filter((b) => b.opcode === 2).length, 0);
+  const opcodes = disp.broadcasts.map((b) => b.opcode);
+  eq("broadcast order: cardUsed(5) then matchState(1)", opcodes, [5, 1]);
+
+  // Explicit backward wrap: tile 2 pulled 5 steps must land on 37, not go negative.
+  let s2 = startedMatch(["u1", "u2"]);
+  const actor2 = s2.currentTurnUserId;
+  const target2 = otherPlayer(s2, actor2);
+  playerById(s2, actor2).handCards = ["pull"];
+  playerById(s2, target2).currentTile = 2;
+  s2 = applyUseCard(s2, actor2, "pull", target2, makeDispatcher());
+  eq("tile 2 pulled 5 -> wraps to 37", playerById(s2, target2).currentTile, 37);
+}
+
+group("GGGG. Pull never touches the counter and can never trigger an explosion (user ruling, extended 2026-08-21)");
+{
+  // Counter well below PUSH_PULL_STEPS: a dice-driven walk of 5 would detonate partway
+  // through. Pull must leave it completely untouched regardless (same as Push).
+  {
+    let s = startedMatch(["u1", "u2"]);
+    const actor = s.currentTurnUserId;
+    const target = otherPlayer(s, actor);
+    playerById(s, actor).handCards = ["pull"];
+    context.armBomb(s, target, 3);
+    const startTile = playerById(s, target).currentTile;
+    const disp = makeDispatcher();
+    s = applyUseCard(s, actor, "pull", target, disp);
+
+    eq("counter completely unchanged", s.bomb.counterValue, 3);
+    eq("bomb still active", s.bomb.isActive, true);
+    eq("target still the holder (never detonated)", s.bomb.currentHolderUserId, target);
+    check("target still alive", playerById(s, target).isAlive);
+    eq("target still walked the full distance", playerById(s, target).currentTile, context.computeDestination(startTile, -context.PUSH_PULL_STEPS));
+    eq("no bombExploded broadcast", disp.broadcasts.filter((b) => b.opcode === 2).length, 0);
+  }
+  // Synthetic edge case: counter already resting at the floor while still flagged active.
+  {
+    let s = startedMatch(["u1", "u2"]);
+    const actor = s.currentTurnUserId;
+    const target = otherPlayer(s, actor);
+    playerById(s, actor).handCards = ["pull"];
+    context.armBomb(s, target, 0);
+    const disp = makeDispatcher();
+    s = applyUseCard(s, actor, "pull", target, disp);
+    eq("counter still exactly 0, not negative or reset", s.bomb.counterValue, 0);
+    eq("bomb still flagged active (untouched)", s.bomb.isActive, true);
+    check("target still alive", playerById(s, target).isAlive);
+    eq("no bombExploded broadcast", disp.broadcasts.filter((b) => b.opcode === 2).length, 0);
+  }
+}
+
+group("HHHH. Pull still applies bomb transfer per step (both directions, backward)");
+{
+  // Direction 1: target does NOT hold the bomb, gets pulled backward past the holder -> receives it.
+  {
+    let s = startedMatch(["u1", "u2", "u3"]);
+    const actor = s.currentTurnUserId;
+    const target = otherPlayer(s, actor);
+    const holder = s.players.map((p) => p.userId).find((u) => u !== actor && u !== target);
+    playerById(s, actor).handCards = ["pull"];
+    context.armBomb(s, holder, 90);
+    const startTile = playerById(s, target).currentTile;
+    playerById(s, holder).currentTile = context.computeDestination(startTile, -3); // within the 5-step pull
+    s = applyUseCard(s, actor, "pull", target, makeDispatcher());
+
+    eq("target received the bomb mid-pull", s.bomb.currentHolderUserId, target);
+    eq("target's hasBomb set", playerById(s, target).hasBomb, true);
+    eq("former holder's hasBomb cleared", playerById(s, holder).hasBomb, false);
+    eq("counter untouched by the transfer", s.bomb.counterValue, 90);
+    eq("target still walked the full distance", playerById(s, target).currentTile, context.computeDestination(startTile, -context.PUSH_PULL_STEPS));
+  }
+  // Direction 2: target HOLDS the bomb, gets pulled backward past another player -> gives it away.
+  {
+    let s = startedMatch(["u1", "u2", "u3"]);
+    const actor = s.currentTurnUserId;
+    const target = otherPlayer(s, actor);
+    const bystander = s.players.map((p) => p.userId).find((u) => u !== actor && u !== target);
+    playerById(s, actor).handCards = ["pull"];
+    context.armBomb(s, target, 90);
+    const startTile = playerById(s, target).currentTile;
+    playerById(s, bystander).currentTile = context.computeDestination(startTile, -3);
+    s = applyUseCard(s, actor, "pull", target, makeDispatcher());
+
+    eq("bomb transferred away from the pulled holder", s.bomb.currentHolderUserId, bystander);
+    eq("bystander's hasBomb set", playerById(s, bystander).hasBomb, true);
+    eq("target's hasBomb cleared", playerById(s, target).hasBomb, false);
+    eq("counter untouched by the transfer", s.bomb.counterValue, 90);
+  }
+  // Direction 3: a single pull chains TWO transfers, mirroring Push's CCCC coverage.
+  {
+    let s = startedMatch(["u1", "u2", "u3", "u4"]);
+    const actor = s.currentTurnUserId;
+    const others = ["u1", "u2", "u3", "u4"].filter((id) => id !== actor);
+    const target = others[0];
+    const holderB = others[1];
+    const holderC = others[2];
+    playerById(s, actor).handCards = ["pull"];
+    context.armBomb(s, holderB, 90);
+    const startTile = playerById(s, target).currentTile;
+    playerById(s, holderB).currentTile = context.computeDestination(startTile, -2); // target receives it on step 2
+    playerById(s, holderC).currentTile = context.computeDestination(startTile, -4); // target gives it away on step 4
+    s = applyUseCard(s, actor, "pull", target, makeDispatcher());
+
+    eq("the bomb ends with the third player (chained through the pulled target)", s.bomb.currentHolderUserId, holderC);
+    eq("the original holder no longer has it", playerById(s, holderB).hasBomb, false);
+    eq("the pulled target no longer has it either (passed it along on a later step)", playerById(s, target).hasBomb, false);
+    eq("exactly one holder flagged", s.players.filter((p) => p.hasBomb).length, 1);
+    eq("counter untouched by either transfer", s.bomb.counterValue, 90);
+  }
+}
+
+group("IIII. Authority: pull rejection matrix (no state change, no broadcast)");
+{
+  // Not the sender's turn.
+  {
+    let s = startedMatch(["u1", "u2"]);
+    const actor = s.currentTurnUserId;
+    const other = otherPlayer(s, actor);
+    playerById(s, other).handCards = ["pull"];
+    const before = snap(s);
+    const disp = makeDispatcher();
+    s = applyUseCard(s, other, "pull", actor, disp);
+    eq("non-turn user: state unchanged", snap(s), before);
+    eq("non-turn user: no broadcasts", disp.broadcasts.length, 0);
+  }
+  // Wrong phase: lobby.
+  {
+    let s = init().state;
+    s = join(s, [presence("u1")]);
+    s = join(s, [presence("u2")]);
+    playerById(s, "u1").handCards = ["pull"];
+    const before = snap(s);
+    const disp = makeDispatcher();
+    s = applyUseCard(s, "u1", "pull", "u2", disp);
+    eq("lobby phase: state unchanged", snap(s), before);
+    eq("lobby phase: no broadcasts", disp.broadcasts.length, 0);
+  }
+  // Wrong phase: ended.
+  {
+    let s = startedMatch(["u1", "u2"]);
+    s.phase = "ended";
+    const actor = s.currentTurnUserId;
+    playerById(s, actor).handCards = ["pull"];
+    const before = snap(s);
+    const disp = makeDispatcher();
+    s = applyUseCard(s, actor, "pull", otherPlayer(s, actor), disp);
+    eq("ended phase: state unchanged", snap(s), before);
+    eq("ended phase: no broadcasts", disp.broadcasts.length, 0);
+  }
+  // Eliminated sender.
+  {
+    let s = startedMatch(["u1", "u2"]);
+    const actor = s.currentTurnUserId;
+    const target = otherPlayer(s, actor);
+    playerById(s, actor).handCards = ["pull"];
+    playerById(s, actor).isAlive = false; // force-eliminate (nothing does this in 2.4)
+    const before = snap(s);
+    const disp = makeDispatcher();
+    s = applyUseCard(s, actor, "pull", target, disp);
+    eq("dead sender: state unchanged", snap(s), before);
+    eq("dead sender: no broadcasts", disp.broadcasts.length, 0);
+  }
+  // Sender does not hold the card.
+  {
+    let s = startedMatch(["u1", "u2"]);
+    const actor = s.currentTurnUserId;
+    const target = otherPlayer(s, actor);
+    playerById(s, actor).handCards = ["freeze", "push"]; // no pull
+    const before = snap(s);
+    const disp = makeDispatcher();
+    s = applyUseCard(s, actor, "pull", target, disp);
+    eq("card not held: state unchanged", snap(s), before);
+    eq("card not held: no broadcasts", disp.broadcasts.length, 0);
+  }
+  // Self-target.
+  {
+    let s = startedMatch(["u1", "u2"]);
+    const actor = s.currentTurnUserId;
+    playerById(s, actor).handCards = ["pull"];
+    const before = snap(s);
+    const disp = makeDispatcher();
+    s = applyUseCard(s, actor, "pull", actor, disp);
+    eq("self-target: state unchanged", snap(s), before);
+    eq("self-target: no broadcasts", disp.broadcasts.length, 0);
+  }
+  // Target does not exist.
+  {
+    let s = startedMatch(["u1", "u2"]);
+    const actor = s.currentTurnUserId;
+    playerById(s, actor).handCards = ["pull"];
+    const before = snap(s);
+    const disp = makeDispatcher();
+    s = applyUseCard(s, actor, "pull", "ghost-user", disp);
+    eq("nonexistent target: state unchanged", snap(s), before);
+    eq("nonexistent target: no broadcasts", disp.broadcasts.length, 0);
+  }
+  // Target already eliminated.
+  {
+    let s = startedMatch(["u1", "u2", "u3"]);
+    const actor = s.currentTurnUserId;
+    const target = otherPlayer(s, actor);
+    playerById(s, actor).handCards = ["pull"];
+    playerById(s, target).isAlive = false;
+    const before = snap(s);
+    const disp = makeDispatcher();
+    s = applyUseCard(s, actor, "pull", target, disp);
+    eq("dead target: state unchanged", snap(s), before);
+    eq("dead target: no broadcasts", disp.broadcasts.length, 0);
+  }
+  // One Power Card per turn: pull after an earlier card use this turn is rejected.
+  {
+    let s = startedMatch(["u1", "u2"]);
+    const actor = s.currentTurnUserId;
+    const target = otherPlayer(s, actor);
+    playerById(s, actor).handCards = ["freeze", "pull"];
+    s = applyUseCard(s, actor, "freeze", target, makeDispatcher());
+    eq("first use (freeze) succeeded", playerById(s, actor).hasUsedCardThisTurn, true);
+    const before = snap(s);
+    const disp = makeDispatcher();
+    s = applyUseCard(s, actor, "pull", target, disp);
+    eq("pull after the cap is hit: state unchanged", snap(s), before);
+    eq("pull after the cap is hit: no broadcasts", disp.broadcasts.length, 0);
+  }
+}
+
+group("JJJJ. Authority: a crafted 'steps' field is ignored — server always moves exactly PUSH_PULL_STEPS (pull)");
+{
+  let s = startedMatch(["u1", "u2"]);
+  const actor = s.currentTurnUserId;
+  const target = otherPlayer(s, actor);
+  playerById(s, actor).handCards = ["pull"];
+  const startTile = playerById(s, target).currentTile;
+
+  // Malicious payload attempts to force a much bigger jump than the card allows.
+  const msg = message(context.OP_USE_CARD, presence(actor), { type: "useCard", cardType: "pull", targetId: target, steps: 39, value: 39 });
+  const disp = makeDispatcher();
+  const r = loop(s, [msg], 1, disp);
+  s = r ? r.state : s;
+
+  eq("target moved by the server constant, not the client's 39",
+    playerById(s, target).currentTile, context.computeDestination(startTile, -context.PUSH_PULL_STEPS));
+  check("card use still succeeded (extra fields are simply ignored, not rejected)",
+    playerById(s, actor).handCards.indexOf("pull") < 0);
 }
 
 // =============================================================================

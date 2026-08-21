@@ -86,9 +86,9 @@ const BOMB_COUNTER_FLOOR = 0;
 // it (GDD "first player to roll a 6"). Named separately from DICE_MAX_VALUE because it is a
 // game rule, not intrinsically tied to the die's top face.
 const BOMB_ARM_ROLL = 6;
-// Push/Pull card movement distance (GDD §9.2/§9.3). Push is transfer-only — it never
-// touches bomb.counterValue and can never trigger an explosion (user ruling 2026-08-17,
-// supersedes the original GDD §9.2 text).
+// Push/Pull card movement distance (GDD §9.2/§9.3). Both are transfer-only — neither
+// touches bomb.counterValue nor can ever trigger an explosion (Push: user ruling
+// 2026-08-17; Pull: ruling extended 2026-08-21 — both supersede their original GDD text).
 const PUSH_PULL_STEPS = 5;
 
 // Match-loop frequency (ticks per second). Only affects how quickly the server
