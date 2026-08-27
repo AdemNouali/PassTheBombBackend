@@ -90,6 +90,9 @@ const BOMB_ARM_ROLL = 6;
 // touches bomb.counterValue nor can ever trigger an explosion (Push: user ruling
 // 2026-08-17; Pull: ruling extended 2026-08-21 — both supersede their original GDD text).
 const PUSH_PULL_STEPS = 5;
+// Timer Increase card amount (GDD §9.4): added to bomb.counterValue, only while the
+// bomb is active — a no-op when there is currently no bomb in play.
+const TIMER_INCREASE_AMOUNT = 10;
 
 // Match-loop frequency (ticks per second). Only affects how quickly the server
 // reacts to inbound messages — all gameplay is turn/step-based, never time-based,

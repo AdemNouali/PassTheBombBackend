@@ -2465,18 +2465,18 @@ group("YYY. Authority: useCard rejection matrix (no state change, no broadcast)"
     eq("dead target: state unchanged", snap(s), before);
     eq("dead target: no broadcasts", disp.broadcasts.length, 0);
   }
-  // Unimplemented card type (Features 2.5-2.6 don't exist yet, but the pool can already
-  // deal them — Feature 2.1's ALL_CARD_TYPES covers all 5). "push" was this test's example
-  // through 2.2 (superseded by 2.3), then "pull" through 2.3 (superseded by 2.4) —
-  // "timerIncrease" takes its place now.
+  // Unimplemented card type (Feature 2.6 doesn't exist yet, but the pool can already
+  // deal it — Feature 2.1's ALL_CARD_TYPES covers all 5). "push" was this test's example
+  // through 2.2 (superseded by 2.3), then "pull" through 2.3 (superseded by 2.4), then
+  // "timerIncrease" through 2.4 (superseded by 2.5) — "skip" takes its place now.
   {
     let s = startedMatch(["u1", "u2"]);
     const actor = s.currentTurnUserId;
     const target = otherPlayer(s, actor);
-    playerById(s, actor).handCards = ["timerIncrease"];
+    playerById(s, actor).handCards = ["skip"];
     const before = snap(s);
     const disp = makeDispatcher();
-    s = applyUseCard(s, actor, "timerIncrease", target, disp);
+    s = applyUseCard(s, actor, "skip", target, disp);
     eq("unimplemented card type: state unchanged", snap(s), before);
     eq("unimplemented card type: no broadcasts", disp.broadcasts.length, 0);
   }
@@ -3041,6 +3041,146 @@ group("JJJJ. Authority: a crafted 'steps' field is ignored — server always mov
     playerById(s, target).currentTile, context.computeDestination(startTile, -context.PUSH_PULL_STEPS));
   check("card use still succeeded (extra fields are simply ignored, not rejected)",
     playerById(s, actor).handCards.indexOf("pull") < 0);
+}
+
+// =============================================================================
+// Feature 2.5 — Timer Increase Card
+// =============================================================================
+
+group("KKKK. handleUseCard: timerIncrease happy path (counter, hand, flag, broadcasts)");
+{
+  let s = startedMatch(["u1", "u2"]);
+  const actor = s.currentTurnUserId;
+  playerById(s, actor).handCards = ["timerIncrease", "freeze"];
+  context.armBomb(s, actor, 50);
+
+  const disp = makeDispatcher();
+  s = applyUseCard(s, actor, "timerIncrease", actor, disp);
+
+  eq("counter increased by TIMER_INCREASE_AMOUNT", s.bomb.counterValue, 50 + context.TIMER_INCREASE_AMOUNT);
+  eq("bomb still active", s.bomb.isActive, true);
+  eq("timerIncrease removed from actor's hand", playerById(s, actor).handCards, ["freeze"]);
+  eq("actor hasUsedCardThisTurn set", playerById(s, actor).hasUsedCardThisTurn, true);
+
+  const cu = cardUsedPayload(disp);
+  check("cardUsed broadcast present", cu !== null);
+  eq("cardUsed cardType", cu.cardType, "timerIncrease");
+  eq("cardUsed actorId", cu.actorId, actor);
+  eq("cardUsed targetId (self)", cu.targetId, actor);
+
+  eq("no diceResult (opcode 4) for a card-driven timerIncrease", disp.broadcasts.filter((b) => b.opcode === 4).length, 0);
+  eq("no bombExploded (opcode 2) — increasing the counter can never detonate", disp.broadcasts.filter((b) => b.opcode === 2).length, 0);
+  eq("broadcast order: cardUsed(5) then matchState(1)", disp.broadcasts.map((b) => b.opcode), [5, 1]);
+
+  eq("TIMER_INCREASE_AMOUNT compiled to 10", context.TIMER_INCREASE_AMOUNT, 10);
+}
+
+group("LLLL. timerIncrease is a no-op on the counter when the bomb is inactive (still consumes the card)");
+{
+  let s = startedMatch(["u1", "u2"]);
+  const actor = s.currentTurnUserId;
+  playerById(s, actor).handCards = ["timerIncrease"];
+  eq("baseline: bomb inert before the first 6", s.bomb, { currentHolderUserId: null, counterValue: 0, isActive: false });
+
+  const disp = makeDispatcher();
+  s = applyUseCard(s, actor, "timerIncrease", actor, disp);
+
+  eq("counter still 0 (no bomb to increase)", s.bomb.counterValue, 0);
+  eq("bomb still inactive", s.bomb.isActive, false);
+  eq("card still consumed despite the no-op effect", playerById(s, actor).handCards, []);
+  eq("actor hasUsedCardThisTurn still set", playerById(s, actor).hasUsedCardThisTurn, true);
+  const cu = cardUsedPayload(disp);
+  check("cardUsed broadcast still present", cu !== null);
+  eq("broadcast order still cardUsed(5) then matchState(1)", disp.broadcasts.map((b) => b.opcode), [5, 1]);
+}
+
+group("MMMM. Authority: timerIncrease rejection matrix (no state change, no broadcast)");
+{
+  // Not the sender's turn.
+  {
+    let s = startedMatch(["u1", "u2"]);
+    const actor = s.currentTurnUserId;
+    const other = otherPlayer(s, actor);
+    playerById(s, other).handCards = ["timerIncrease"];
+    const before = snap(s);
+    const disp = makeDispatcher();
+    s = applyUseCard(s, other, "timerIncrease", other, disp);
+    eq("non-turn user: state unchanged", snap(s), before);
+    eq("non-turn user: no broadcasts", disp.broadcasts.length, 0);
+  }
+  // Wrong phase: lobby.
+  {
+    let s = init().state;
+    s = join(s, [presence("u1")]);
+    s = join(s, [presence("u2")]);
+    playerById(s, "u1").handCards = ["timerIncrease"];
+    const before = snap(s);
+    const disp = makeDispatcher();
+    s = applyUseCard(s, "u1", "timerIncrease", "u1", disp);
+    eq("lobby phase: state unchanged", snap(s), before);
+    eq("lobby phase: no broadcasts", disp.broadcasts.length, 0);
+  }
+  // Wrong phase: ended.
+  {
+    let s = startedMatch(["u1", "u2"]);
+    s.phase = "ended";
+    const actor = s.currentTurnUserId;
+    playerById(s, actor).handCards = ["timerIncrease"];
+    const before = snap(s);
+    const disp = makeDispatcher();
+    s = applyUseCard(s, actor, "timerIncrease", actor, disp);
+    eq("ended phase: state unchanged", snap(s), before);
+    eq("ended phase: no broadcasts", disp.broadcasts.length, 0);
+  }
+  // Eliminated sender.
+  {
+    let s = startedMatch(["u1", "u2"]);
+    const actor = s.currentTurnUserId;
+    playerById(s, actor).handCards = ["timerIncrease"];
+    playerById(s, actor).isAlive = false; // force-eliminate (nothing does this in 2.5)
+    const before = snap(s);
+    const disp = makeDispatcher();
+    s = applyUseCard(s, actor, "timerIncrease", actor, disp);
+    eq("dead sender: state unchanged", snap(s), before);
+    eq("dead sender: no broadcasts", disp.broadcasts.length, 0);
+  }
+  // Sender does not hold the card.
+  {
+    let s = startedMatch(["u1", "u2"]);
+    const actor = s.currentTurnUserId;
+    playerById(s, actor).handCards = ["freeze", "push"]; // no timerIncrease
+    const before = snap(s);
+    const disp = makeDispatcher();
+    s = applyUseCard(s, actor, "timerIncrease", actor, disp);
+    eq("card not held: state unchanged", snap(s), before);
+    eq("card not held: no broadcasts", disp.broadcasts.length, 0);
+  }
+  // Other-player target: timerIncrease targets self only, unlike freeze/push/pull.
+  {
+    let s = startedMatch(["u1", "u2"]);
+    const actor = s.currentTurnUserId;
+    const target = otherPlayer(s, actor);
+    playerById(s, actor).handCards = ["timerIncrease"];
+    const before = snap(s);
+    const disp = makeDispatcher();
+    s = applyUseCard(s, actor, "timerIncrease", target, disp);
+    eq("other-player target: state unchanged", snap(s), before);
+    eq("other-player target: no broadcasts", disp.broadcasts.length, 0);
+  }
+  // One Power Card per turn: timerIncrease after an earlier card use this turn is rejected.
+  {
+    let s = startedMatch(["u1", "u2"]);
+    const actor = s.currentTurnUserId;
+    const target = otherPlayer(s, actor);
+    playerById(s, actor).handCards = ["freeze", "timerIncrease"];
+    s = applyUseCard(s, actor, "freeze", target, makeDispatcher());
+    eq("first use (freeze) succeeded", playerById(s, actor).hasUsedCardThisTurn, true);
+    const before = snap(s);
+    const disp = makeDispatcher();
+    s = applyUseCard(s, actor, "timerIncrease", actor, disp);
+    eq("timerIncrease after the cap is hit: state unchanged", snap(s), before);
+    eq("timerIncrease after the cap is hit: no broadcasts", disp.broadcasts.length, 0);
+  }
 }
 
 // =============================================================================

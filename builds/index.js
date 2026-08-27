@@ -45,6 +45,9 @@ var BOMB_ARM_ROLL = 6;
 // touches bomb.counterValue nor can ever trigger an explosion (Push: user ruling
 // 2026-08-17; Pull: ruling extended 2026-08-21 — both supersede their original GDD text).
 var PUSH_PULL_STEPS = 5;
+// Timer Increase card amount (GDD §9.4): added to bomb.counterValue, only while the
+// bomb is active — a no-op when there is currently no bomb in play.
+var TIMER_INCREASE_AMOUNT = 10;
 // Match-loop frequency (ticks per second). Only affects how quickly the server
 // reacts to inbound messages — all gameplay is turn/step-based, never time-based,
 // so this value never changes game outcomes.
@@ -548,9 +551,9 @@ function applyPushPull(state, target, direction) {
 }
 // Inbound opcode 11. Validates then applies a card effect; rejects with no state
 // mutation and no broadcast on any failure (matches handleRollDice/handleReady).
-// "freeze" (2.2), "push" (2.3), and "pull" (2.4) are implemented — the other CardType
-// values are rejected here the same way an unheld card would be, since drawCardsToFillHand
-// can already deal them but no effect exists yet for them.
+// "freeze" (2.2), "push" (2.3), "pull" (2.4), and "timerIncrease" (2.5) are implemented —
+// the other CardType values are rejected here the same way an unheld card would be, since
+// drawCardsToFillHand can already deal them but no effect exists yet for them.
 function handleUseCard(state, senderId, cardType, targetId, logger, dispatcher) {
     if (state.phase !== "playing") {
         return; // cards are only valid mid-match
@@ -565,13 +568,18 @@ function handleUseCard(state, senderId, cardType, targetId, logger, dispatcher) 
     if (sender.hasUsedCardThisTurn) {
         return; // GDD §7 — one Power Card per turn
     }
-    if (cardType !== "freeze" && cardType !== "push" && cardType !== "pull") {
-        return; // only Freeze/Push/Pull are implemented so far (2.5-2.6 add the rest)
+    if (cardType !== "freeze" && cardType !== "push" && cardType !== "pull" && cardType !== "timerIncrease") {
+        return; // only Freeze/Push/Pull/TimerIncrease are implemented so far (2.6 adds the rest)
     }
     if (sender.handCards.indexOf(cardType) < 0) {
         return; // sender does not hold this card
     }
-    if (targetId === senderId) {
+    if (cardType === "timerIncrease") {
+        if (targetId !== senderId) {
+            return; // GDD §9.4 — timerIncrease targets self, unlike freeze/push/pull
+        }
+    }
+    else if (targetId === senderId) {
         return; // GDD §9.1/§9.2/§9.3 — freeze/push/pull all target "any other player", never self
     }
     var target = findPlayer(state, targetId);
@@ -584,8 +592,15 @@ function handleUseCard(state, senderId, cardType, targetId, logger, dispatcher) 
     else if (cardType === "push") {
         applyPushPull(state, target, 1);
     }
-    else {
+    else if (cardType === "pull") {
         applyPushPull(state, target, -1);
+    }
+    else {
+        // timerIncrease (Feature 2.5, GDD §9.4): only while a bomb is active — a no-op
+        // otherwise. Can never trigger an explosion (only a decrement to exactly 0 does).
+        if (state.bomb.isActive) {
+            state.bomb.counterValue = state.bomb.counterValue + TIMER_INCREASE_AMOUNT;
+        }
     }
     // Rebuild wholesale rather than splice in place — handCards is an array nested inside
     // a state-provided player object (CODING_STANDARDS "Array Fields Nested Inside State").
